@@ -74,6 +74,9 @@ def launch(execution, restore):
     prepare_data = {"grant": grant, "restore": restore, "native_session_id": session["native_id"]}
     if terminal:
         prepare_data['terminal_agent'] = session['agent_type']
+        if 'terminal_owner_id' in execution.data:
+            prepare_data['terminal_owner_id'] = execution.data['terminal_owner_id']
+            prepare_data['agent_config'] = execution.data.get('agent_config')
         phase = execution.rpc('terminal_phase', 'storage', 'grant.phase',
                               {'grant_id': session['grant_id'] or grant['grant_id'], 'phase': 'agent'},
                               deadline=grant['expires_at'])

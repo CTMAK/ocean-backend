@@ -39,7 +39,7 @@ class Verifier:
 
 
 @pytest.fixture
-def lab(monkeypatch):
+def lab(monkeypatch, tmp_path):
     base = os.environ.get("OCEAN_TEST_DSN")
     if not base:
         pytest.skip("OCEAN_TEST_DSN must point to a disposable PostgreSQL database")
@@ -59,7 +59,7 @@ def lab(monkeypatch):
         with connect(dsn) as db:
             settings = Settings(dsn, Secrets(b"x" * 32), ("https://app.example",),
                 {"storage": {"cert": "storage.crt"}, "node": {"cert": "node.crt"}},
-                {"test": {"live": 2**20, "state": 2**20, "total": 2**21}}, Timing())
+                {"test": {"live": 2**20, "state": 2**20, "total": 2**21}}, Timing(), agent_config_dir=tmp_path / 'agent-configs')
             configure_registry(db, settings, {"storages": [{"id": "storage", "endpoint": "https://storage.example:8443",
                 "tls_ref": "storage", "enabled": True}], "workers": [{"id": "worker", "node_id": "ocean-node-test",
                 "endpoint": "https://node.example:9443", "tls_ref": "node", "enabled": True, "slots": 1,

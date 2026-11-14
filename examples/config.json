@@ -32,5 +32,6 @@
       "https://ocean.example.invalid"
     ],
     "session_ttl": 43200
-  }
+  },
+  "agent_config_dir": "/var/lib/ocean-backend/agent-configs"
 }

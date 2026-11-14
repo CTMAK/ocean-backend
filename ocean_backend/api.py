@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .auth import authenticate, login, logout
+from . import agent_settings
 from .commands import authority_ready, owned_project, owned_session, submit
 from .config import Settings
 from .core import Problem, connect, path_parts
@@ -32,6 +33,8 @@ ERROR_MESSAGES = {
     "IdempotencyConflict": "Этот ключ уже использован для другого запроса",
     "OutcomeUnknown": "Результат внешнего вызова требует сверки",
     "OrchestrationUnavailable": "Исполнение операций временно недоступно",
+    'InvalidAgentConfig': 'Проверьте синтаксис конфигурации: Codex — TOML, Claude и OpenCode — JSON-объект',
+    'AgentSettingsUnavailable': 'Каталог настроек агентов недоступен',
 }
 Revision = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 PathString = Annotated[str, StringConstraints(max_length=4096)]
@@ -72,6 +75,22 @@ class FileWrite(Input):
 
 class Directory(Input):
     path: PathString
+
+
+AgentType = Literal['codex', 'claude', 'opencode']
+
+
+class AgentConfigWrite(Input):
+    content: str = Field(max_length=agent_settings.MAX_CONFIG, repr=False)
+    expected_revision: Revision | None
+
+
+class AgentConfig(BaseModel):
+    agent_type: AgentType
+    filename: str
+    configured: bool
+    revision: Revision | None
+    content: str
 
 
 class NewSession(Directory):
@@ -276,6 +295,20 @@ def create_app(settings=None, verifier=None):
     def me(user=Depends(actor)):
         return user
 
+    @app.get(prefix + '/agent-settings')
+    def list_agent_settings(user=Depends(actor)):
+        return {'items': [{k: v for k, v in agent_settings.read(settings, user['id'], agent).items()
+                           if k != 'content'} for agent in agent_settings.FILES]}
+
+    @app.get(prefix + '/agent-settings/{agent}', response_model=AgentConfig)
+    def get_agent_settings(agent: AgentType, user=Depends(actor)):
+        return agent_settings.read(settings, user['id'], agent)
+
+    @app.put(prefix + '/agent-settings/{agent}', response_model=AgentConfig)
+    def put_agent_settings(agent: AgentType, body: AgentConfigWrite,
+                           user=Depends(actor), db=Depends(database)):
+        return agent_settings.save(db, settings, user['id'], agent, body.content, body.expected_revision)
+
     @app.post(prefix + "/auth/logout", status_code=204)
     def sign_out(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
                  user=Depends(actor), db=Depends(database)):
@@ -352,11 +385,11 @@ def create_app(settings=None, verifier=None):
         return read_file(db, user, project_id, path, "file.list", request.state.trace_id)
 
     @app.get(prefix + "/projects/{project_id}/files/stat", response_model=FileStat)
-    def stat_file(project_id: UUID, request: Request, path: PathString = "",
+    def stat_file(project_id: UUID, request: Request, path: PathString = "", include_revision: bool = True,
                   user=Depends(actor), db=Depends(database)):
         result = read_file(db, user, project_id, path, "file.stat", request.state.trace_id)
         revision = None
-        if result.get("type") == "file":
+        if include_revision and result.get("type") == "file":
             # Storage stat has no revision. The read revision identifies the bytes served by Storage.
             revision = read_file(db, user, project_id, path, "file.read", request.state.trace_id)["revision"]
         return {**result, "revision": revision}

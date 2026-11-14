@@ -1,0 +1,14 @@
+{
+  "timestamp_utc": "2026-11-14T18:08:30.053Z",
+  "checks": [
+    "hierarchical real file tree",
+    "real Storage file read",
+    "Codex TOML via form",
+    "Claude JSON via form",
+    "OpenCode JSON via form",
+    "reject invalid JSON without overwrite",
+    "direct editor save",
+    "reload persistent files"
+  ],
+  "browser_errors": []
+}

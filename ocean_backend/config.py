@@ -51,6 +51,7 @@ class Settings:
     quotas: dict
     timing: Timing
     session_ttl: int = 43200
+    agent_config_dir: Path | None = None
 
     @classmethod
     def load(cls):
@@ -73,6 +74,9 @@ class Settings:
                     or not all(type(value) is int and 2**20 <= value <= 2**50 for value in quota.values())
                     or quota["total"] < quota["live"]):
                 raise ValueError("Invalid Storage quota policy")
+        agent_dir = Path(raw.get('agent_config_dir', '/var/lib/ocean-backend/agent-configs'))
+        if not agent_dir.is_absolute():
+            raise ValueError('Agent config directory must be absolute')
         return cls(os.environ["OCEAN_DATABASE_URL"],
                    Secrets(Path(os.environ["OCEAN_SECRET_KEY_FILE"]).read_bytes()),
-                   origins, raw["tls"], quotas, Timing(**raw.get("timing", {})), ttl)
+                   origins, raw["tls"], quotas, Timing(**raw.get("timing", {})), ttl, agent_dir)

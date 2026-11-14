@@ -1,5 +1,8 @@
 # Проверки Ocean Backend
 
+Актуальная проверка настроек агентов 14.11.2026: **40 Backend / 59 Node PASS**,
+браузерная форма и нативные CLI. [Подробный отчёт](agent-settings-test-report.md).
+
 Последний этап: **31 тест Backend, 55 тестов Node и три настоящих CLI в браузере**
 прошли 14.11.2026. [Итоговый отчёт терминального MVP](terminal-test-report.md)
 содержит JUnit, JSON browser results, UUID, окружение и границы проверок.

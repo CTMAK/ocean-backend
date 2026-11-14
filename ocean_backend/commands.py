@@ -129,6 +129,14 @@ def submit(db, settings, actor, key, kind, inputs, *, trace, project_id=None, se
                 else:
                     session_id = uuid4()
                     agent = inputs.get('agent_type', 'ocean-test')
+                    if agent != 'ocean-test':
+                        from . import agent_settings
+                        agent_settings.lock(db, actor, agent)
+                        config = agent_settings.read(settings, actor, agent)
+                        # Snapshot once after idempotency lookup. Only encrypted operation/RPC
+                        # envelopes contain config contents; public sessions and logs do not.
+                        inputs = {**inputs, 'terminal_owner_id': str(actor),
+                                  'agent_config': config['content'] if config['configured'] else None}
                     db.execute("""INSERT INTO sessions (id,project_id,worker_id,scope,native_id,status,title,agent_type,harness_version)
                         VALUES (%s,%s,%s,%s,%s,'Launching',%s,%s,%s)""",
                         (session_id, project_id, reservation[0], scope, str(session_id),

@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 let token = sessionStorage.getItem('ocean-token') || '';
 let socket = null, selected = null, terminal = null, fit = null;
 let reconnectTimer = null, reconnectAllowed = false, opening = 0, inputBuffer = '', inputTimer = null;
+let inputReady = false, reconnectAttempts = 0, stableTimer = null;
 const offsets = new Map();
 let sessionListRequest = 0;
 const message = text => { $('status').textContent = text; };
@@ -12,38 +13,84 @@ async function api(path, options = {}) {
   if (['POST','PUT','DELETE'].includes(options.method) && !path.includes('/auth/')) headers['Idempotency-Key'] = crypto.randomUUID();
   const response = await fetch('/api/v1' + path, {...options, headers});
   const data = response.status === 204 ? null : await response.json();
-  if (!response.ok) throw new Error(data?.code || `HTTP ${response.status}`);
+  if (!response.ok) throw new Error(data?.message && data.message !== 'Запрос не выполнен' ? data.message : data?.code || `HTTP ${response.status}`);
   return { data, response };
 }
 function detach() {
   reconnectAllowed = false; opening++;
-  clearTimeout(reconnectTimer); clearTimeout(inputTimer); inputBuffer = '';
+  clearTimeout(reconnectTimer); clearTimeout(inputTimer); clearTimeout(stableTimer);
+  inputTimer = null; inputBuffer = ''; inputReady = false; $('escape').disabled = true;
   if (socket) { socket.onclose = null; socket.close(); socket = null; }
+}
+function sendInput(data) {
+  if (!inputReady || socket?.readyState !== WebSocket.OPEN) return;
+  inputBuffer += data;
+  if (inputTimer) return;
+  const ws = socket;
+  inputTimer = setTimeout(() => {
+    inputTimer = null;
+    const bytes = new TextEncoder().encode(inputBuffer); inputBuffer = '';
+    // Bound each input RPC; never automatically resend unconfirmed input.
+    for (let start = 0; start < bytes.length; start += 8192) {
+      const part = bytes.subarray(start, start+8192);
+      if (inputReady && ws === socket && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type:'input', id:crypto.randomUUID(), content:btoa(String.fromCharCode(...part))}));
+    }
+  }, 20);
+}
+function openTerminalLink(event, uri) {
+  const url = new URL(uri);
+  if (!['http:', 'https:'].includes(url.protocol)) return;
+  event.preventDefault();
+  window.open(url.href, '_blank', 'noopener,noreferrer');
+}
+function wrappedTerminalLinks(y, callback) {
+  // TUIs such as Codex redraw wrapped URLs with cursor movement, so xterm
+  // cannot mark those rows as soft wraps. Reassemble URL-only continuations
+  // at the right margin before the standard single-line link provider runs.
+  const buffer=terminal.buffer.active, links=[];
+  for(let row=Math.max(0,y-32);row<y;row++) {
+    const line=buffer.getLine(row)?.translateToString(true)||'';
+    const match=/https?:\/\/[^\s"'<>`]+/.exec(line);
+    if(!match || !match[0].includes('?') || match.index+match[0].length!==line.length || line.length<40)continue;
+    const following=buffer.getLine(row+1)?.translateToString(true)||'';
+    // Preserve the TUI's original wrap width even after browser resizing.
+    if(terminal.cols-line.length>8 && following.length<line.length-8)continue;
+    let uri=match[0], end=row, endX=line.length;
+    while(end+1<buffer.length && end-row<32 && uri.length<8192) {
+      const next=buffer.getLine(end+1)?.translateToString(true)||'', part=next.trimStart();
+      if(!part || /[\s"'<>`]/.test(part) || /^https?:\/\//.test(part) || next.length-part.length>match.index || next.length>line.length)break;
+      uri+=part; end++; endX=next.length;
+      if(line.length-next.length>8)break;
+    }
+    if(end===row || y-1>end)continue;
+    try { new URL(uri); } catch { continue; }
+    links.push({text:uri,range:{start:{x:match.index+1,y:row+1},end:{x:endX,y:end+1}},activate:openTerminalLink});
+  }
+  callback(links);
 }
 function ensureTerminal() {
   if (terminal) return;
   terminal = new Terminal({cursorBlink:true, fontSize:14, scrollback:4000, theme:{background:'#0b111a'}});
   fit = new FitAddon.FitAddon(); terminal.loadAddon(fit); terminal.open($('terminal'));
-  terminal.onData(data => {
-    if (!socket || socket.readyState !== WebSocket.OPEN) return;
-    inputBuffer += data;
-    if (!inputTimer) inputTimer = setTimeout(() => {
-      inputTimer = null;
-      const bytes = new TextEncoder().encode(inputBuffer); inputBuffer = '';
-      // Bound each input RPC; never automatically resend unconfirmed input.
-      for (let start = 0; start < bytes.length; start += 8192) {
-        const part = bytes.subarray(start, start+8192);
-        if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({type:'input', id:crypto.randomUUID(), content:btoa(String.fromCharCode(...part))}));
-      }
-    }, 20);
+  terminal.registerLinkProvider({provideLinks:wrappedTerminalLinks});
+  terminal.loadAddon(new WebLinksAddon.WebLinksAddon(openTerminalLink));
+  terminal.options.linkHandler = {activate:openTerminalLink};
+  terminal.onData(sendInput);
+  terminal.attachCustomKeyEventHandler(event => {
+    if (event.key !== 'Escape' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return true;
+    if (event.type === 'keydown') sendInput('\x1b');
+    event.preventDefault();
+    return false;
   });
   terminal.onResize(({cols,rows}) => {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({type:'resize', cols:Math.min(500,cols), rows:Math.min(500,rows)}));
   });
   window.addEventListener('resize', () => fit.fit());
+  new ResizeObserver(() => fit.fit()).observe($('terminal'));
 }
 function connectTerminal(session, reset = true) {
   detach(); selected = session; reconnectAllowed = true;
+  if (reset) reconnectAttempts = 0;
   ensureTerminal();
   if (reset) { terminal.reset(); offsets.set(session.id,0); }
   $('session-title').textContent = `${session.title} · ${session.agent_type} · ${session.scope || '/'}`;
@@ -56,18 +103,25 @@ function connectTerminal(session, reset = true) {
   ws.onmessage = event => {
     if (generation !== opening) return;
     const data = JSON.parse(event.data);
-    if (data.type === 'attached') { authenticated=true; message('Подключено. Закрытие вкладки не завершит сессию.'); fit.fit(); terminal.focus(); ws.send(JSON.stringify({type:'resize',cols:terminal.cols,rows:terminal.rows})); }
+    if (data.type === 'attached') { authenticated=true; inputReady=true; $('escape').disabled=false; stableTimer=setTimeout(()=>{reconnectAttempts=0;},10000); message('Подключено. Закрытие вкладки не завершит сессию.'); fit.fit(); terminal.focus(); ws.send(JSON.stringify({type:'resize',cols:terminal.cols,rows:terminal.rows})); }
     if (data.type === 'output') {
       if (data.truncated) terminal.writeln('\r\n[Часть старого вывода уже недоступна]\r\n');
       terminal.write(Uint8Array.from(atob(data.output), c => c.charCodeAt(0)));
       offsets.set(session.id,data.next_offset);
     }
-    if (data.type === 'error') { reconnectAllowed=false; message(`Терминал: ${data.code}. Неподтверждённый ввод не повторяется.`); }
-    if (data.type === 'exited') { reconnectAllowed=false; message('Агент завершил процесс. Можно завершить сессию и освободить каталог.'); }
+    if (data.type === 'error') {
+      inputReady=false; $('escape').disabled=true;
+      reconnectAllowed=['TerminalUnavailable','TerminalOutcomeUnknown'].includes(data.code);
+      message(`Соединение с терминалом прервано (${data.code}). Неподтверждённый ввод не повторяется.`);
+    }
+    if (data.type === 'exited') { reconnectAllowed=false; inputReady=false; $('escape').disabled=true; message('Агент завершил процесс. Можно завершить сессию и освободить каталог.'); }
   };
   ws.onclose = () => {
     if (generation !== opening) return;
-    if (reconnectAllowed && authenticated) { message('Соединение потеряно. Подключаемся к той же сессии…'); reconnectTimer=setTimeout(() => connectTerminal(session,false),2000); }
+    inputReady=false; $('escape').disabled=true; clearTimeout(stableTimer);
+    clearTimeout(inputTimer); inputTimer=null; inputBuffer='';
+    if (reconnectAllowed && reconnectAttempts < 3) { reconnectAttempts++; message(`Соединение потеряно. Подключаемся к той же сессии… (${reconnectAttempts}/3). Неподтверждённый ввод не повторяется.`); reconnectTimer=setTimeout(() => connectTerminal(session,false),2000); }
+    else if (reconnectAllowed) message('Не удалось восстановить соединение. Сессия не останавливалась. Нажмите «Подключиться», чтобы повторить.');
     else if (!authenticated) message('Не удалось подключиться. Обновите список сессий или войдите заново.');
   };
 }
@@ -76,7 +130,7 @@ async function loadProjects() {
   $('project').replaceChildren();
   for (const project of data.items) { const option=document.createElement('option'); option.value=project.id; option.textContent=project.name; $('project').append(option); }
   if (!data.items.length) message('Проектов пока нет. Создайте проект через основной интерфейс или API.');
-  await loadSessions();
+  await Promise.all([loadSessions(), loadFiles(), loadAgentSettings()]);
 }
 async function loadSessions() {
   const request=++sessionListRequest;
@@ -123,13 +177,159 @@ $('new-session').onsubmit=async event => { event.preventDefault(); $('create').d
   if (!$('project').value) throw new Error('Выберите проект'); message('Запускаем агента…');
   const result=await waitOperation(await api(`/projects/${$('project').value}/sessions`,{method:'POST',body:JSON.stringify({path:$('directory').value,title:$('title').value,agent_type:$('agent').value})}));
   const {data}=await api(`/sessions/${result.session_id}`); await loadSessions(); connectTerminal(data);
+  $('session-create').open=false;
 } catch(error) { message(error.message); } finally { $('create').disabled=false; } };
 $('stop').onclick=async () => { if(!selected) return; const session=selected; $('stop').disabled=true; try {
   detach(); await waitOperation(await api(`/sessions/${session.id}/stop`,{method:'POST'})); message('Сессия завершена. Каталог освобождён.'); await loadSessions();
 } catch(error) { message(error.message); } };
 $('reconnect').onclick=() => selected && connectTerminal(selected);
+$('escape').onclick=() => { sendInput('\x1b'); terminal?.focus(); };
 $('refresh').onclick=() => loadSessions().catch(e=>message(e.message));
-$('project').onchange=() => { detach(); selected=null; $('stop').disabled=true; $('reconnect').disabled=true; loadSessions().catch(e=>message(e.message)); };
+$('project').onchange=() => { detach(); selected=null; $('stop').disabled=true; $('reconnect').disabled=true; closeFile(); Promise.all([loadSessions(),loadFiles()]).catch(e=>message(e.message)); };
 $('logout').onclick=async () => { detach(); try {await api('/auth/logout',{method:'POST'});} catch {} token='';sessionStorage.removeItem('ocean-token');location.reload(); };
 window.addEventListener('pagehide', detach);
-if(token) api('/auth/me').then(async()=>{loggedIn();await loadProjects();}).catch(()=>{sessionStorage.removeItem('ocean-token');token='';});
+if(token) api('/auth/me').then(()=>{loggedIn();loadProjects().catch(error=>message(error.message));},()=>{sessionStorage.removeItem('ocean-token');token='';});
+
+const agentNames = {codex:'Codex',claude:'Claude Code',opencode:'OpenCode'};
+let configRevision = null, configRequest = 0, loadedConfigAgent = null, fileRequest = 0, openFileState = null, previewURL = null;
+async function loadAgentSettings() {
+  const {data} = await api('/agent-settings');
+  $('agent-configs').replaceChildren();
+  for (const config of data.items.filter(item=>item.configured)) {
+    const button=document.createElement('button');
+    button.textContent=`${agentNames[config.agent_type]} · ${config.filename}`;
+    button.onclick=()=>showAgentSettings(config.agent_type);
+    $('agent-configs').append(button);
+  }
+  if (!$('agent-configs').children.length) $('agent-configs').textContent='Настройки ещё не добавлены';
+}
+async function readAgentSettings() {
+  const request=++configRequest, agent=$('config-agent').value;
+  configRevision=null; loadedConfigAgent=null; $('save-agent-config').disabled=true;
+  $('config-content').value=''; $('config-status').textContent='Загружаем…';
+  try {
+    const {data}=await api('/agent-settings/'+agent);
+    if(request!==configRequest) return;
+    configRevision=data.revision; loadedConfigAgent=agent;
+    $('config-filename').textContent=`${agentNames[agent]} · ${data.filename}`;
+    $('config-content').value=data.content; $('save-agent-config').disabled=false;
+    $('config-status').textContent=data.configured?'Сохранённая конфигурация':'Новый файл настроек';
+  } catch(error) { if(request===configRequest) $('config-status').textContent=error.message; }
+}
+function showAgentSettings(agent) {
+  $('config-agent').value=agent; $('config-model').value=''; $('config-url').value=''; $('config-key').value='';
+  $('config-builder').open=false;
+  if(!$('agent-dialog').open) $('agent-dialog').showModal();
+  readAgentSettings();
+}
+$('config-agent').onchange=()=>{ $('config-model').value=''; $('config-url').value=''; $('config-key').value=''; readAgentSettings(); };
+$('add-agent').onclick=()=>showAgentSettings($('agent').value);
+$('configure-agent').onclick=()=>showAgentSettings($('agent').value);
+$('close-agent-config').onclick=()=>{ $('config-key').value=''; $('agent-dialog').close(); };
+$('agent-dialog').addEventListener('close',()=>{configRequest++; loadedConfigAgent=null; $('config-key').value=''; $('config-content').value='';});
+$('generate-config').onclick=()=>{
+  const agent=$('config-agent').value, model=$('config-model').value.trim(), base=$('config-url').value.trim(), key=$('config-key').value;
+  if(loadedConfigAgent!==agent) return;
+  if(base) { try { if(!['https:','http:'].includes(new URL(base).protocol)) throw new Error(); } catch { $('config-status').textContent='Укажите полный адрес HTTP или HTTPS'; return; } }
+  if(agent==='codex') {
+    const lines=[];
+    if(model) lines.push('model = '+JSON.stringify(model));
+    if(base || key) {
+      lines.push('model_provider = "ocean"','','[model_providers.ocean]','name = "Ocean"',
+        'base_url = '+JSON.stringify(base||'https://api.openai.com/v1'),'wire_api = "responses"');
+      if(key) lines.push('http_headers = { Authorization = '+JSON.stringify('Bearer '+key)+' }');
+    }
+    $('config-content').value=lines.length?lines.join('\n')+'\n':'# Настройки Codex\n';
+  } else {
+    const config={};
+    if(agent==='claude') {
+      if(model) config.model=model;
+      if(base || key) { config.env={}; if(base)config.env.ANTHROPIC_BASE_URL=base; if(key)config.env.ANTHROPIC_API_KEY=key; }
+    } else {
+      if(base) {
+        if(!model) { $('config-status').textContent='Для своего адреса OpenCode укажите ID модели'; return; }
+        config.model='ocean/'+model; config.provider={ocean:{npm:'@ai-sdk/openai-compatible',name:'Ocean',options:{baseURL:base,...(key?{apiKey:key}:{})},models:{[model]:{name:model}}}};
+      } else {
+        if(model) config.model=model;
+        if(key) {
+          const provider=model.split('/')[0];
+          if(!model.includes('/')) { $('config-status').textContent='Укажите модель OpenCode в формате провайдер/модель'; return; }
+          config.provider={[provider]:{options:{apiKey:key}}};
+        }
+      }
+    }
+    $('config-content').value=JSON.stringify(config,null,2)+'\n';
+  }
+  $('config-key').value=''; $('config-status').textContent='Конфиг сформирован. Проверьте текст и сохраните.';
+};
+$('agent-config-form').onsubmit=async event=>{
+  event.preventDefault(); const agent=loadedConfigAgent; if(!agent || agent!==$('config-agent').value)return;
+  $('save-agent-config').disabled=true;
+  try {
+    const {data}=await api('/agent-settings/'+agent,{method:'PUT',body:JSON.stringify({content:$('config-content').value,expected_revision:configRevision})});
+    configRevision=data.revision;
+    $('config-status').textContent='Сохранено. Настройки применятся в новой сессии.';
+    await loadAgentSettings();
+  } catch(error) { $('config-status').textContent=error.message; }
+  finally { if(loadedConfigAgent===agent)$('save-agent-config').disabled=false; }
+};
+async function loadFiles() {
+  const request=++fileRequest, project=$('project').value;
+  $('files').replaceChildren(); if(!project)return;
+  const fill=async(path,parent)=>{
+    const {data}=await api(`/projects/${project}/files?path=${encodeURIComponent(path)}`);
+    if(request!==fileRequest)return;
+    for(const name of data.entries.slice(0,500)) {
+      const relative=path?path+'/'+name:name;
+      const item=document.createElement('div'); parent.append(item);
+      try {
+        const {data:stat}=await api(`/projects/${project}/files/stat?include_revision=false&path=${encodeURIComponent(relative)}`);
+        if(request!==fileRequest)return;
+        if(stat.type==='directory') {
+          const details=document.createElement('details'), summary=document.createElement('summary'), children=document.createElement('div');
+          summary.textContent=name; details.append(summary,children); item.append(details);
+          let loaded=false;
+          details.ontoggle=()=>{if(details.open&&!loaded){loaded=true;fill(relative,children).catch(e=>{loaded=false;children.textContent=e.message;});}};
+        } else {
+          const button=document.createElement('button'); button.className='file-entry'; button.textContent=name;
+          button.onclick=()=>openFile(project,relative); item.append(button);
+        }
+      } catch(error) { item.textContent=name+' · '+error.message; }
+    }
+    if(!data.entries.length&&path==='')parent.textContent='Проект пока пуст';
+    if(data.entries.length>500)parent.append(document.createTextNode('Показаны первые 500 элементов'));
+  };
+  try { await fill('', $('files')); } catch(error) { if(request===fileRequest)$('files').textContent=error.message; }
+}
+function closeFile() {
+  openFileState=null; $('file-editor').hidden=true; $('workbench').classList.remove('editor-open');
+  if(previewURL){URL.revokeObjectURL(previewURL);previewURL=null;}
+}
+async function openFile(project,path) {
+  closeFile(); const state={project,path,revision:null};openFileState=state;
+  $('file-title').textContent=path; $('file-status').textContent='Загружаем…'; $('file-content').value=''; $('file-content').hidden=false;
+  $('file-preview').hidden=true; $('save-file').disabled=true; $('file-editor').hidden=false; $('workbench').classList.add('editor-open');
+  try {
+    const {data}=await api(`/projects/${project}/files/content?path=${encodeURIComponent(path)}`);
+    if(openFileState!==state)return;
+    state.revision=data.revision;
+    const bytes=Uint8Array.from(atob(data.content),c=>c.charCodeAt(0));
+    const extension=path.split('.').at(-1).toLowerCase(), mime={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif'}[extension];
+    if(mime) {previewURL=URL.createObjectURL(new Blob([bytes],{type:mime}));$('file-preview').src=previewURL;$('file-preview').hidden=false;$('file-content').hidden=true;}
+    else {if(bytes.includes(0))throw new Error('Двоичный файл');$('file-content').value=new TextDecoder('utf-8',{fatal:true}).decode(bytes);$('save-file').disabled=false;}
+    $('file-status').textContent=mime?'Просмотр изображения':'Изменения сохраняются через API проекта';
+  } catch(error) { if(openFileState===state)$('file-status').textContent=error.message; }
+}
+$('save-file').onclick=async()=>{
+  const state=openFileState;if(!state)return;$('save-file').disabled=true;
+  try {
+    const bytes=new TextEncoder().encode($('file-content').value);let content='';
+    for(let i=0;i<bytes.length;i+=8192)content+=String.fromCharCode(...bytes.subarray(i,i+8192));
+    const result=await waitOperation(await api(`/projects/${state.project}/files/content?path=${encodeURIComponent(state.path)}`,{method:'PUT',body:JSON.stringify({content:btoa(content),expected_revision:state.revision})}));
+    state.revision=result.revision;
+    if(openFileState===state)$('file-status').textContent='Файл сохранён';
+  } catch(error) {if(openFileState===state)$('file-status').textContent=error.message==='DirectoryLocked'?'Каталог занят агентом. Сохраните файл после завершения сессии.':error.message;}
+  finally {if(openFileState===state)$('save-file').disabled=false;}
+};
+$('close-file').onclick=closeFile;
+$('refresh-files').onclick=loadFiles;
