@@ -17,7 +17,7 @@ async function api(path, options = {}) {
   return { data, response };
 }
 function detach() {
-  reconnectAllowed = false; opening++;
+  reconnectAllowed = false; opening++; window.OceanChat?.disconnect();
   clearTimeout(reconnectTimer); clearTimeout(inputTimer); clearTimeout(stableTimer);
   inputTimer = null; inputBuffer = ''; inputReady = false; $('escape').disabled = true;
   if (socket) { socket.onclose = null; socket.close(); socket = null; }
@@ -89,6 +89,8 @@ function ensureTerminal() {
   new ResizeObserver(() => fit.fit()).observe($('terminal'));
 }
 function connectTerminal(session, reset = true) {
+  if(session.harness_version==='chat-v1' && window.OceanChat)return window.OceanChat.attach(session,reset);
+  if(window.OceanChat){$('chat-panel').hidden=true;$('terminal-panel').hidden=false;}
   detach(); selected = session; reconnectAllowed = true;
   if (reset) reconnectAttempts = 0;
   ensureTerminal();
@@ -133,6 +135,7 @@ async function loadProjects() {
   await Promise.all([loadSessions(), loadFiles(), loadAgentSettings()]);
 }
 async function loadSessions() {
+  if(window.OceanChat)return window.OceanChat.loadHistory();
   const request=++sessionListRequest;
   const project=$('project').value; if (!project) { $('sessions').replaceChildren(); return; }
   const fragment=document.createDocumentFragment();
@@ -180,15 +183,16 @@ $('new-session').onsubmit=async event => { event.preventDefault(); $('create').d
   $('session-create').open=false;
 } catch(error) { message(error.message); } finally { $('create').disabled=false; } };
 $('stop').onclick=async () => { if(!selected) return; const session=selected; $('stop').disabled=true; try {
-  detach(); await waitOperation(await api(`/sessions/${session.id}/stop`,{method:'POST'})); message('Сессия завершена. Каталог освобождён.'); await loadSessions();
+  detach(); await waitOperation(await api(`/sessions/${session.id}/stop`,{method:'POST'})); message('Сессия завершена. Каталог освобождён.'); if(window.OceanChat?.session?.id===session.id){window.OceanChat.session.status='Stopped';window.OceanChat.nativeAlive=false;window.OceanChat.busy=false;window.OceanChat.updateButtons();} await loadSessions();
 } catch(error) { message(error.message); } };
 $('reconnect').onclick=() => selected && connectTerminal(selected);
 $('escape').onclick=() => { sendInput('\x1b'); terminal?.focus(); };
 $('refresh').onclick=() => loadSessions().catch(e=>message(e.message));
-$('project').onchange=() => { detach(); selected=null; $('stop').disabled=true; $('reconnect').disabled=true; closeFile(); Promise.all([loadSessions(),loadFiles()]).catch(e=>message(e.message)); };
+$('project').onchange=() => { detach(); selected=null; $('stop').disabled=true; $('reconnect').disabled=true; closeFile(); window.OceanChat?.projectChanged(); Promise.all([loadSessions(),loadFiles()]).catch(e=>message(e.message)); };
 $('logout').onclick=async () => { detach(); try {await api('/auth/logout',{method:'POST'});} catch {} token='';sessionStorage.removeItem('ocean-token');location.reload(); };
 window.addEventListener('pagehide', detach);
-if(token) api('/auth/me').then(()=>{loggedIn();loadProjects().catch(error=>message(error.message));},()=>{sessionStorage.removeItem('ocean-token');token='';});
+function restoreLogin(){if(token)api('/auth/me').then(()=>{loggedIn();loadProjects().catch(error=>message(error.message));},()=>{sessionStorage.removeItem('ocean-token');token='';});}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',restoreLogin);else restoreLogin();
 
 const agentNames = {codex:'Codex',claude:'Claude Code',opencode:'OpenCode'};
 let configRevision = null, configRequest = 0, loadedConfigAgent = null, fileRequest = 0, openFileState = null, previewURL = null;
@@ -212,7 +216,7 @@ async function readAgentSettings() {
     if(request!==configRequest) return;
     configRevision=data.revision; loadedConfigAgent=agent;
     $('config-filename').textContent=`${agentNames[agent]} · ${data.filename}`;
-    $('config-content').value=data.content; $('save-agent-config').disabled=false;
+    $('config-content').value=!data.configured&&window.OceanChat?.pendingAdvanced===agent?buildAgentConfig(agent,'MODEL_ID','https://api.example.com/v1','YOUR_API_KEY'):data.content; $('save-agent-config').disabled=false;
     $('config-status').textContent=data.configured?'Сохранённая конфигурация':'Новый файл настроек';
   } catch(error) { if(request===configRequest) $('config-status').textContent=error.message; }
 }
@@ -227,40 +231,33 @@ $('add-agent').onclick=()=>showAgentSettings($('agent').value);
 $('configure-agent').onclick=()=>showAgentSettings($('agent').value);
 $('close-agent-config').onclick=()=>{ $('config-key').value=''; $('agent-dialog').close(); };
 $('agent-dialog').addEventListener('close',()=>{configRequest++; loadedConfigAgent=null; $('config-key').value=''; $('config-content').value='';});
-$('generate-config').onclick=()=>{
-  const agent=$('config-agent').value, model=$('config-model').value.trim(), base=$('config-url').value.trim(), key=$('config-key').value;
-  if(loadedConfigAgent!==agent) return;
-  if(base) { try { if(!['https:','http:'].includes(new URL(base).protocol)) throw new Error(); } catch { $('config-status').textContent='Укажите полный адрес HTTP или HTTPS'; return; } }
+function buildAgentConfig(agent,model,base,key) {
+  if(base && !['https:','http:'].includes(new URL(base).protocol)) throw new Error('Укажите полный адрес HTTP или HTTPS');
   if(agent==='codex') {
-    const lines=[];
-    if(model) lines.push('model = '+JSON.stringify(model));
-    if(base || key) {
-      lines.push('model_provider = "ocean"','','[model_providers.ocean]','name = "Ocean"',
-        'base_url = '+JSON.stringify(base||'https://api.openai.com/v1'),'wire_api = "responses"');
-      if(key) lines.push('http_headers = { Authorization = '+JSON.stringify('Bearer '+key)+' }');
-    }
-    $('config-content').value=lines.length?lines.join('\n')+'\n':'# Настройки Codex\n';
-  } else {
-    const config={};
-    if(agent==='claude') {
-      if(model) config.model=model;
-      if(base || key) { config.env={}; if(base)config.env.ANTHROPIC_BASE_URL=base; if(key)config.env.ANTHROPIC_API_KEY=key; }
-    } else {
-      if(base) {
-        if(!model) { $('config-status').textContent='Для своего адреса OpenCode укажите ID модели'; return; }
-        config.model='ocean/'+model; config.provider={ocean:{npm:'@ai-sdk/openai-compatible',name:'Ocean',options:{baseURL:base,...(key?{apiKey:key}:{})},models:{[model]:{name:model}}}};
-      } else {
-        if(model) config.model=model;
-        if(key) {
-          const provider=model.split('/')[0];
-          if(!model.includes('/')) { $('config-status').textContent='Укажите модель OpenCode в формате провайдер/модель'; return; }
-          config.provider={[provider]:{options:{apiKey:key}}};
-        }
-      }
-    }
-    $('config-content').value=JSON.stringify(config,null,2)+'\n';
+    const lines=[]; if(model)lines.push('model = '+JSON.stringify(model));
+    if(base||key) {lines.push('model_provider = "ocean"','','[model_providers.ocean]','name = "Ocean"',
+      'base_url = '+JSON.stringify(base||'https://api.openai.com/v1'),'wire_api = "responses"');
+      if(key)lines.push('http_headers = { Authorization = '+JSON.stringify('Bearer '+key)+' }');}
+    return lines.length?lines.join('\n')+'\n':'# Настройки Codex\n';
   }
-  $('config-key').value=''; $('config-status').textContent='Конфиг сформирован. Проверьте текст и сохраните.';
+  const config={};
+  if(agent==='claude') {
+    if(model)config.model=model;
+    if(base||key){config.env={};if(base)config.env.ANTHROPIC_BASE_URL=base;if(key)config.env.ANTHROPIC_API_KEY=key;}
+  } else if(base) {
+    if(!model)throw new Error('Для своего адреса OpenCode укажите ID модели');
+    config.model='ocean/'+model;config.provider={ocean:{npm:'@ai-sdk/openai-compatible',name:'Ocean',options:{baseURL:base,...(key?{apiKey:key}:{})},models:{[model]:{name:model}}}};
+  } else {
+    if(model)config.model=model;
+    if(key){const provider=model.split('/')[0];if(!provider||!model.includes('/'))throw new Error('Укажите модель OpenCode в формате провайдер/модель');config.provider={[provider]:{options:{apiKey:key}}};}
+  }
+  return JSON.stringify(config,null,2)+'\n';
+}
+$('generate-config').onclick=()=>{
+  if(loadedConfigAgent!==$('config-agent').value)return;
+  try {$('config-content').value=buildAgentConfig($('config-agent').value,$('config-model').value.trim(),$('config-url').value.trim(),$('config-key').value);
+    $('config-key').value='';$('config-status').textContent='Конфиг сформирован. Проверьте текст и сохраните.';
+  } catch(error) {$('config-status').textContent=error.message;}
 };
 $('agent-config-form').onsubmit=async event=>{
   event.preventDefault(); const agent=loadedConfigAgent; if(!agent || agent!==$('config-agent').value)return;
@@ -270,12 +267,14 @@ $('agent-config-form').onsubmit=async event=>{
     configRevision=data.revision;
     $('config-status').textContent='Сохранено. Настройки применятся в новой сессии.';
     await loadAgentSettings();
+    document.dispatchEvent(new CustomEvent('agent-config-saved',{detail:{agent}}));
   } catch(error) { $('config-status').textContent=error.message; }
   finally { if(loadedConfigAgent===agent)$('save-agent-config').disabled=false; }
 };
 async function loadFiles() {
   const request=++fileRequest, project=$('project').value;
   $('files').replaceChildren(); if(!project)return;
+  if(window.OceanChat){const root=document.createElement('button');root.className='file-entry project-root';root.dataset.directory='';root.textContent='⌂ '+($('project').selectedOptions[0]?.textContent||'Корень проекта');root.onclick=()=>window.OceanChat.selectDirectory('').catch(e=>message(e.message));$('files').append(root);}
   const fill=async(path,parent)=>{
     const {data}=await api(`/projects/${project}/files?path=${encodeURIComponent(path)}`);
     if(request!==fileRequest)return;
@@ -287,16 +286,18 @@ async function loadFiles() {
         if(request!==fileRequest)return;
         if(stat.type==='directory') {
           const details=document.createElement('details'), summary=document.createElement('summary'), children=document.createElement('div');
-          summary.textContent=name; details.append(summary,children); item.append(details);
+          summary.textContent=name; summary.dataset.directory=relative; summary.onclick=()=>window.OceanChat?.selectDirectory(relative).catch(e=>message(e.message)); details.append(summary,children); item.append(details);
           let loaded=false;
           details.ontoggle=()=>{if(details.open&&!loaded){loaded=true;fill(relative,children).catch(e=>{loaded=false;children.textContent=e.message;});}};
+          if(window.OceanChat&&(window.OceanChat.directory===relative||window.OceanChat.directory.startsWith(relative+'/')))details.open=true;
         } else {
           const button=document.createElement('button'); button.className='file-entry'; button.textContent=name;
-          button.onclick=()=>openFile(project,relative); item.append(button);
+          button.onclick=()=>{if(window.OceanChat)window.OceanChat.selectDirectory(path).catch(e=>message(e.message));openFile(project,relative);}; item.append(button);
         }
       } catch(error) { item.textContent=name+' · '+error.message; }
     }
-    if(!data.entries.length&&path==='')parent.textContent='Проект пока пуст';
+    if(!data.entries.length&&path==='')parent.append(document.createTextNode('Проект пока пуст'));
+    window.OceanChat?.updateDirectory();
     if(data.entries.length>500)parent.append(document.createTextNode('Показаны первые 500 элементов'));
   };
   try { await fill('', $('files')); } catch(error) { if(request===fileRequest)$('files').textContent=error.message; }

@@ -52,6 +52,7 @@ class Settings:
     timing: Timing
     session_ttl: int = 43200
     agent_config_dir: Path | None = None
+    attachment_dir: Path | None = None
 
     @classmethod
     def load(cls):
@@ -77,6 +78,9 @@ class Settings:
         agent_dir = Path(raw.get('agent_config_dir', '/var/lib/ocean-backend/agent-configs'))
         if not agent_dir.is_absolute():
             raise ValueError('Agent config directory must be absolute')
+        attachment_dir = Path(raw.get('attachment_dir', '/var/lib/ocean-backend/chat-attachments'))
+        if not attachment_dir.is_absolute():
+            raise ValueError('Attachment directory must be absolute')
         return cls(os.environ["OCEAN_DATABASE_URL"],
                    Secrets(Path(os.environ["OCEAN_SECRET_KEY_FILE"]).read_bytes()),
-                   origins, raw["tls"], quotas, Timing(**raw.get("timing", {})), ttl, agent_dir)
+                   origins, raw["tls"], quotas, Timing(**raw.get("timing", {})), ttl, agent_dir, attachment_dir)

@@ -1,0 +1,10 @@
+{
+  "host": "Ocean-node-agent",
+  "python": "3.12.3",
+  "tests": 71,
+  "failures": 0,
+  "errors": 0,
+  "result": "PASS",
+  "command": "PYTHONPATH=.:/opt/ocean-zfs python3 -m unittest discover -q",
+  "includes": "private service umask attachment regression"
+}

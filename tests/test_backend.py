@@ -59,7 +59,7 @@ def lab(monkeypatch, tmp_path):
         with connect(dsn) as db:
             settings = Settings(dsn, Secrets(b"x" * 32), ("https://app.example",),
                 {"storage": {"cert": "storage.crt"}, "node": {"cert": "node.crt"}},
-                {"test": {"live": 2**20, "state": 2**20, "total": 2**21}}, Timing(), agent_config_dir=tmp_path / 'agent-configs')
+                {"test": {"live": 2**20, "state": 2**20, "total": 2**21}}, Timing(), agent_config_dir=tmp_path / 'agent-configs', attachment_dir=tmp_path / 'attachments')
             configure_registry(db, settings, {"storages": [{"id": "storage", "endpoint": "https://storage.example:8443",
                 "tls_ref": "storage", "enabled": True}], "workers": [{"id": "worker", "node_id": "ocean-node-test",
                 "endpoint": "https://node.example:9443", "tls_ref": "node", "enabled": True, "slots": 1,

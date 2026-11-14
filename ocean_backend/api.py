@@ -96,6 +96,7 @@ class AgentConfig(BaseModel):
 class NewSession(Directory):
     title: str = Field(default='Новая сессия', min_length=1, max_length=200)
     agent_type: Literal['ocean-test', 'codex', 'claude', 'opencode'] = 'ocean-test'
+    interface: Literal['terminal', 'chat'] = 'terminal'
 
 
 class Rename(Input):
@@ -212,6 +213,11 @@ def create_app(settings=None, verifier=None):
     @app.get('/terminal', include_in_schema=False)
     def terminal_page():
         return FileResponse(web / 'index.html')
+
+    @app.get('/', include_in_schema=False)
+    @app.get('/chat', include_in_schema=False)
+    def chat_page():
+        return FileResponse(web / 'chat.html')
 
     @app.websocket('/api/v1/sessions/{session_id}/terminal')
     async def terminal_socket(websocket: WebSocket, session_id: UUID):
@@ -439,14 +445,22 @@ def create_app(settings=None, verifier=None):
         path_parts(body.path, root=True)
         if not body.title.strip() or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in body.title):
             raise Problem('InvalidSessionTitle', 422)
-        return accept(request, response, db, user, key, "session.launch", body.model_dump(), project_id=project_id)
+        if body.interface == 'chat' and body.agent_type == 'ocean-test':
+            raise Problem('InvalidAgent', 422)
+        data = body.model_dump(exclude={'interface'})
+        if body.interface == 'chat':
+            data['interface'] = 'chat'
+        return accept(request, response, db, user, key, "session.launch", data, project_id=project_id)
 
     @app.get(prefix + "/projects/{project_id}/sessions", response_model=Page[Session])
-    def list_sessions(project_id: UUID, limit: Limit = 50, cursor: UUID | None = None,
+    def list_sessions(project_id: UUID, limit: Limit = 50, cursor: UUID | None = None, path: PathString | None = None,
                       user=Depends(actor), db=Depends(database)):
         owned_project(db, user["id"], project_id)
+        if path is not None:
+            path_parts(path, root=True)
         rows = db.execute("""SELECT * FROM sessions WHERE project_id=%s AND
-            (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT %s""", (project_id, cursor, cursor, limit + 1)).fetchall()
+            (%s::uuid IS NULL OR id>%s) AND (%s::text IS NULL OR scope=%s) ORDER BY id LIMIT %s""",
+            (project_id, cursor, cursor, path, path, limit + 1)).fetchall()
         return page([session_view(row) for row in rows], limit)
 
     @app.get(prefix + "/sessions/{session_id}", response_model=Session)
@@ -490,4 +504,6 @@ def create_app(settings=None, verifier=None):
             row["error"] = error_payload(row["error_code"], row["trace_id"], operation_id)
         return row
 
+    from .chat import mount_routes
+    mount_routes(app, settings, actor, database)
     return app

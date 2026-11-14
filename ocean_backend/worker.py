@@ -313,7 +313,9 @@ def run(db, settings, stop, client_factory=client):
                 created_at,id LIMIT 1""").fetchone()
             if row:
                 Execution(db, settings, row, client_factory).process()
-            else:
+            from .chat import tick
+            tick(db, settings, client_factory)
+            if not row:
                 stop.wait(0.5)
     finally:
         if not db.closed:

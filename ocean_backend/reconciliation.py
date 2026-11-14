@@ -111,6 +111,21 @@ def worker_observation(db, settings, factory):
                            if key in {'codex', 'claude', 'opencode'} and isinstance(value, str) and len(value) <= 64}
         safe_capabilities = {"capacity": {"max_sessions": capacity["max_sessions"]},
                              'terminal_agents': terminal_agents} if compatible else {}
+        if compatible:
+            chat_agents = capabilities.get('chat_agents', {})
+            safe_capabilities['chat_agents'] = {key: value for key, value in chat_agents.items()
+                if key in {'codex','claude','opencode'} and isinstance(value,str) and len(value)<=64} if isinstance(chat_agents,dict) else {}
+            for profile in capabilities.get('credential_profiles', [])[:1000]:
+                if not isinstance(profile,dict) or profile.get('agent_type') not in {'codex','claude','opencode'}:
+                    continue
+                from uuid import UUID
+                try:
+                    owner = UUID(profile.get('user_id',''))
+                except (ValueError,TypeError,AttributeError):
+                    continue
+                db.execute('''INSERT INTO agent_connections(user_id,agent_type,connected)
+                    SELECT id,%s,true FROM users WHERE id=%s ON CONFLICT(user_id,agent_type)
+                    DO UPDATE SET connected=true,updated_at=clock_timestamp()''',(profile['agent_type'],owner))
         db.execute("UPDATE workers SET ready=%s,capabilities=%s,observed_at=clock_timestamp() WHERE id=%s",
                    (ready, Jsonb(safe_capabilities), worker_id))
         if not ready:

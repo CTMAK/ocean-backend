@@ -24,6 +24,7 @@ class Services:
         self.containers = []
         self.turns = 0
         self.terminal_buffers = {}
+        self.chat_events = {}
 
     def factory(self, settings, row, service):
         owner = self
@@ -104,9 +105,15 @@ class Services:
                     "storage_protocol": "ocean-zfs-rpc-v1", "storage_identity": "ocean-node-test",
                     "storage_endpoint": "https://storage.example:8443", "capacity": {"max_sessions": 1},
                     "terminal_agents": {"codex": "0.169.0", "claude": "2.1.325", "opencode": "1.19.5"},
+                    'chat_agents': {'codex':'0.169.0','claude':'2.1.325','opencode':'1.19.5'},
                     "harnesses": [{"agent": "ocean-test", "version": "test-v1"}]}}
         identifier, step = envelope["session_id"], envelope["operation_id"]
         old = self.sessions.get(identifier)
+        if method=='chat.read':
+            events=self.chat_events.setdefault(identifier,[])
+            after=envelope['data']['after']
+            selected=[{'sequence':i+1,**event} for i,event in enumerate(events) if i+1>after][:envelope['data']['limit']]
+            return {'events':selected,'alive':old['state']!='Stopped','next_sequence':selected[-1]['sequence'] if selected else after,'has_more':False}
         if method == 'terminal.read':
             content = self.terminal_buffers.setdefault(identifier, b'fixture prompt')
             offset = envelope['data']['offset']
@@ -120,7 +127,7 @@ class Services:
             return {key: value for key, value in old.items() if key != "expires_at"}
         if step in self.node_operations:
             original, response = self.node_operations[step]
-            assert envelope == original
+            assert {k:v for k,v in envelope.items() if k!='trace_id'} == {k:v for k,v in original.items() if k!='trace_id'}
             return response
         data = envelope["data"]
         if method == "session.prepare":
@@ -132,6 +139,15 @@ class Services:
         elif method == "session.start":
             self.containers.append(uuid4())
             old.update(state="Running", writers_stopped=False)
+            self.chat_events.setdefault(identifier,[]).append({'kind':'ready','text':'','data':{'agent':'codex'}})
+        elif method=='chat.send':
+            self.chat_events.setdefault(identifier,[]).extend([
+                {'kind':'turn_started','turn_id':data['turn_id'],'text':'','data':{}},
+                {'kind':'delta','turn_id':data['turn_id'],'item_id':'assistant-1','text':'Ответ ','data':{}},
+                {'kind':'message','turn_id':data['turn_id'],'item_id':'assistant-1','text':'Ответ сохранён','data':{}},
+                {'kind':'turn_completed','turn_id':data['turn_id'],'text':'','data':{'status':'completed'}}])
+        elif method in {'chat.upload','chat.control'}:
+            pass
         elif method == "session.turn":
             assert self.grants[old["grant_id"]]["phase"] == "agent"
             self.turns += 1
@@ -166,5 +182,9 @@ class Services:
             response['accepted'] = True
         if method == 'terminal.resize':
             response['resized'] = True
+        if method in {'chat.send','chat.control'}:
+            response['accepted']=True
+        if method=='chat.upload':
+            response['stored']=True
         self.node_operations[step] = (deepcopy(envelope), response)
         return response

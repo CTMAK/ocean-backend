@@ -1,0 +1,39 @@
+{
+  "timestamp_utc": "2026-11-14T20:13:41Z",
+  "results": [
+    {
+      "agent": "codex",
+      "session_id": "d1025e00-d496-479d-a5d6-19d6a5e20f30",
+      "directory": "chat-acceptance-201306-codex",
+      "text": true,
+      "image": true,
+      "idempotency": true,
+      "directory_history": true
+    },
+    {
+      "agent": "claude",
+      "session_id": "13a70003-d6cf-4298-8e7c-34c4b16e6f73",
+      "directory": "chat-acceptance-201306-claude",
+      "text": true,
+      "image": true,
+      "idempotency": true,
+      "directory_history": true
+    },
+    {
+      "agent": "opencode",
+      "session_id": "b8656e1f-ed82-4f5e-988d-83d9dfaa8fdf",
+      "directory": "chat-acceptance-201306-opencode",
+      "text": true,
+      "image": true,
+      "idempotency": true,
+      "directory_history": true
+    }
+  ],
+  "three_running_independent_containers": true,
+  "native_tool_fuse_storage": true,
+  "websocket_reconnect": true,
+  "delivery_without_browser": true,
+  "provider_inference_performed": false,
+  "upstream": "deterministic local fixture",
+  "project_id": "90e20634-e9fe-4b89-bf49-d60ed112730b"
+}

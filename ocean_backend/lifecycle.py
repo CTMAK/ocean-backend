@@ -70,10 +70,12 @@ def launch(execution, restore):
     else:
         require(session["grant_id"] == grant["grant_id"] and session["epoch"] == grant["epoch"])
     grant_available(execution, grant)
-    terminal = session['harness_version'] == 'terminal-v1'
+    terminal = session['harness_version'] in {'terminal-v1','chat-v1'}
     prepare_data = {"grant": grant, "restore": restore, "native_session_id": session["native_id"]}
     if terminal:
         prepare_data['terminal_agent'] = session['agent_type']
+        if session['harness_version'] == 'chat-v1':
+            prepare_data['session_mode'] = 'chat'
         if 'terminal_owner_id' in execution.data:
             prepare_data['terminal_owner_id'] = execution.data['terminal_owner_id']
             prepare_data['agent_config'] = execution.data.get('agent_config')
@@ -212,7 +214,7 @@ def dispatch(execution, kind):
 
 def stop_terminal(execution):
     session = execution.session
-    require(session['harness_version'] == 'terminal-v1' and session['status'] == 'Stopping', 'InvalidSessionState')
+    require(session['harness_version'] in {'terminal-v1','chat-v1'} and session['status'] == 'Stopping', 'InvalidSessionState')
     stopped = execution.rpc('terminal_stop', 'node', 'session.terminal_stop', {})
     require(stopped.get('state') == 'Stopped' and stopped.get('writers_stopped') is True
             and stopped.get('session_id') == str(session['id']) and stopped.get('epoch') == session['epoch']

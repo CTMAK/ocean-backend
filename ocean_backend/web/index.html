@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ocean · Рабочий проект</title><link rel="stylesheet" href="/terminal/assets/xterm.css"><link rel="stylesheet" href="/terminal/assets/style.css?v=20261114-3"></head>
-<body><header><strong>Ocean</strong><span>Рабочие сессии</span><button id="logout" hidden>Выйти</button></header>
+<body><header><strong>Ocean</strong><span>Технический терминал</span><a class="header-link" href="/chat">Открыть чат</a><button id="logout" hidden>Выйти</button></header>
 <main><section id="login"><h1>Вход в Ocean</h1><form id="login-form"><label>Логин<input id="username" autocomplete="username" required></label><label>Пароль<input id="password" type="password" autocomplete="current-password" required></label><button>Войти</button></form></section>
 <section id="app" hidden>
 <aside><label>Проект<select id="project"></select></label><div class="section-heading"><h2>Файлы проекта</h2><button id="refresh-files" title="Обновить файлы">↻</button></div><div id="files" aria-label="Файлы проекта"></div>

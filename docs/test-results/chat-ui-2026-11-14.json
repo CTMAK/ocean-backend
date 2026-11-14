@@ -1,0 +1,18 @@
+{
+  "timestamp_utc": "2026-11-14T19:51:20.177Z",
+  "api": "browser fixtures",
+  "checks": [
+    "agent logos/buttons",
+    "directory selection without manual root",
+    "first-use login",
+    "streaming/final deduplication",
+    "native action cards",
+    "image attachment",
+    "HTML output stays inert",
+    "directory history",
+    "existing-session reuse",
+    "independent agent sessions",
+    "file editor"
+  ],
+  "browser_errors": []
+}

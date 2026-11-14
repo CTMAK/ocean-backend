@@ -30,14 +30,14 @@ def authority_ready(db, timing):
         (timing.observation_max_age, AUTHORITY_LOCK >> 32, AUTHORITY_LOCK & 0xFFFFFFFF)).fetchone() is not None
 
 
-def choose_worker(db, storage_id, existing, timing, terminal_agent=None):
+def choose_worker(db, storage_id, existing, timing, terminal_agent=None, chat=False):
     workers = db.execute("""SELECT w.* FROM workers w JOIN worker_storages ws ON ws.worker_id=w.id
         WHERE ws.storage_id=%s AND w.enabled AND w.ready
         AND w.observed_at > clock_timestamp() - %s * interval '1 second'
         AND (%s::text IS NULL OR w.id=%s) ORDER BY w.id FOR UPDATE OF w""",
         (storage_id, timing.observation_max_age, existing, existing)).fetchall()
     for worker in workers:
-        if terminal_agent and terminal_agent not in worker['capabilities'].get('terminal_agents', {}):
+        if terminal_agent and terminal_agent not in worker['capabilities'].get('chat_agents' if chat else 'terminal_agents', {}):
             continue
         reserved = {row["slot"] for row in db.execute(
             "SELECT slot FROM reservations WHERE worker_id=%s", (worker["id"],))}
@@ -101,7 +101,7 @@ def submit(db, settings, actor, key, kind, inputs, *, trace, project_id=None, se
                 session = owned_session(db, actor, session_id)
                 scope = session["scope"]
             if kind in {"session.launch", "session.resume"}:
-                if session and session['harness_version'] == 'terminal-v1':
+                if session and session['harness_version'] in {'terminal-v1','chat-v1'}:
                     raise Problem('TerminalRestoreUnsupported')
                 if session and (session["status"] != "Finished" or not session["generation"]):
                     raise Problem("InvalidSessionState")
@@ -119,7 +119,8 @@ def submit(db, settings, actor, key, kind, inputs, *, trace, project_id=None, se
                     raise Problem("StorageUnavailable", 503)
                 reservation = choose_worker(db, project["storage_id"],
                                             session["worker_id"] if session else None, settings.timing,
-                                            inputs.get("agent_type") if inputs.get("agent_type", "ocean-test") != "ocean-test" else None)
+                                            inputs.get("agent_type") if inputs.get("agent_type", "ocean-test") != "ocean-test" else None,
+                                            chat=inputs.get('interface') == 'chat')
                 if session:
                     inputs = {**inputs, "previous_epoch": session["epoch"]}
                     db.execute("""UPDATE sessions SET status='Launching', reason=NULL, phase='browser',
@@ -140,17 +141,20 @@ def submit(db, settings, actor, key, kind, inputs, *, trace, project_id=None, se
                     db.execute("""INSERT INTO sessions (id,project_id,worker_id,scope,native_id,status,title,agent_type,harness_version)
                         VALUES (%s,%s,%s,%s,%s,'Launching',%s,%s,%s)""",
                         (session_id, project_id, reservation[0], scope, str(session_id),
-                         inputs.get('title', 'Новая сессия'), agent, 'test-v1' if agent == 'ocean-test' else 'terminal-v1'))
+                         inputs.get('title', 'Новая сессия'), agent,
+                         'test-v1' if agent == 'ocean-test' else 'chat-v1' if inputs.get('interface') == 'chat' else 'terminal-v1'))
+                    if inputs.get('interface') == 'chat':
+                        db.execute('INSERT INTO chat_streams(session_id) VALUES (%s)', (session_id,))
                 db.execute("INSERT INTO directory_locks (session_id,project_id,scope) VALUES (%s,%s,%s)",
                            (session_id, project_id, scope))
             elif kind == 'session.stop':
-                if session['harness_version'] != 'terminal-v1' or session['status'] not in {'Running', 'Exited', 'RecoveryRequired'}:
+                if session['harness_version'] not in {'terminal-v1','chat-v1'} or session['status'] not in {'Running', 'Exited', 'RecoveryRequired'}:
                     raise Problem('InvalidSessionState')
                 if db.execute("SELECT 1 FROM operations WHERE session_id=%s AND status IN ('Queued','Running')", (session_id,)).fetchone():
                     raise Problem('SessionBusy')
                 db.execute("UPDATE sessions SET status='Stopping',phase='closed',revision=revision+1 WHERE id=%s", (session_id,))
             elif kind in {"session.turn", "session.save"}:
-                if session['harness_version'] == 'terminal-v1':
+                if session['harness_version'] in {'terminal-v1','chat-v1'}:
                     raise Problem('UseTerminal', 409)
                 retry_save = (kind == "session.save" and session["status"] == "RecoveryRequired"
                               and session["reason"] == "SaveFailed" and session["writers_stopped"])

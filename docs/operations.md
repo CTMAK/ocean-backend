@@ -7,6 +7,7 @@
 | `api`, `auth` | DTO, локальные пароли и Bearer-сессии PostgreSQL, права на ресурсы, polling операций |
 | `commands`, `core` | Транзакционный допуск, scopes, capacity, шифрование |
 | `worker`, `lifecycle` | Durable шаги и последовательность RPC |
+| `chat` | Encrypted история, durable outbox, вложения и WebSocket |
 | `reconciliation`, `rpc` | Сверка по mTLS с Storage и Node, безопасные ошибки |
 | `migrations` | Схема PostgreSQL и Alembic |
 
@@ -90,3 +91,5 @@ inventory не освобождает lock. Операции force-unlock и rec
 `auth` с теми же `origins` и создайте локальный вход существующему UUID через
 `user-create --existing-user`. Перезапускаются только Backend API и worker.
 Storage/Node PKI, grants и состояние активных сессий не изменяются миграцией.
+
+Чат `/chat`, протоколы и backup attachments описаны в [chat.md](chat.md).

@@ -1,5 +1,8 @@
 # Проверки Ocean Backend
 
+Чат 14.11.2026: **45 Backend / 71 Node PASS**, три native CLI, deployed
+Backend/Node/FUSE/Storage и браузер. [Подробный отчёт](chat-test-report.md).
+
 Актуальная проверка настроек агентов 14.11.2026: **40 Backend / 59 Node PASS**,
 браузерная форма и нативные CLI. [Подробный отчёт](agent-settings-test-report.md).
 
