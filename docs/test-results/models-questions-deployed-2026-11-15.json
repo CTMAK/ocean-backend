@@ -1,0 +1,45 @@
+{
+  "timestamp_utc": "2026-11-14T21:31:22Z",
+  "results": [
+    {
+      "agent": "codex",
+      "session_id": "e7f6fdab-095d-44ef-a26c-687eef78a054",
+      "directory": "chat-acceptance-213030-codex",
+      "text": true,
+      "image": true,
+      "idempotency": true,
+      "directory_history": true,
+      "model_switch": true
+    },
+    {
+      "agent": "claude",
+      "session_id": "b482a74e-407a-44bb-bf61-ed2a1f20b4bd",
+      "directory": "chat-acceptance-213030-claude",
+      "text": true,
+      "image": true,
+      "idempotency": true,
+      "directory_history": true,
+      "model_switch": true,
+      "native_question_answer": true
+    },
+    {
+      "agent": "opencode",
+      "session_id": "3efaae17-8f0f-422b-ac2d-ee69b51cb64d",
+      "directory": "chat-acceptance-213030-opencode",
+      "text": true,
+      "image": true,
+      "idempotency": true,
+      "directory_history": true,
+      "model_switch": true,
+      "native_question_answer": true
+    }
+  ],
+  "max_simultaneous_test_sessions": 1,
+  "existing_user_sessions_retained": true,
+  "native_tool_fuse_storage": true,
+  "websocket_reconnect": true,
+  "delivery_without_browser": true,
+  "provider_inference_performed": false,
+  "upstream": "deterministic local fixture",
+  "project_id": "90e20634-e9fe-4b89-bf49-d60ed112730b"
+}

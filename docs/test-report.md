@@ -1,5 +1,8 @@
 # Проверки Ocean Backend
 
+15.11.2026: выбор моделей и интерактивные вопросы — **46 Backend / 74 Node PASS**,
+нативные CLI, установленный API и браузер. [Отчёт](models-questions.md).
+
 Чат 14.11.2026: **45 Backend / 71 Node PASS**, три native CLI, deployed
 Backend/Node/FUSE/Storage и браузер. [Подробный отчёт](chat-test-report.md).
 
