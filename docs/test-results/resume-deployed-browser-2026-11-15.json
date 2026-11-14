@@ -1,0 +1,28 @@
+{
+  "timestamp_utc": "2026-11-14T22:34:57.776Z",
+  "api": "deployed Backend/Node/Storage",
+  "checks": [
+    {
+      "agent": "codex",
+      "uuid": "1ca14cff-7909-4e06-b227-884e7139d9cd",
+      "epoch": 3,
+      "history_click_resumed": true,
+      "old_history_retained": true
+    },
+    {
+      "agent": "claude",
+      "uuid": "da278042-2d4c-4d4c-9324-887b67da0f93",
+      "epoch": 3,
+      "history_click_resumed": true,
+      "old_history_retained": true
+    },
+    {
+      "agent": "opencode",
+      "uuid": "95449925-c220-424a-8630-f56b1ca7ab74",
+      "epoch": 3,
+      "history_click_resumed": true,
+      "old_history_retained": true
+    }
+  ],
+  "browser_errors": []
+}

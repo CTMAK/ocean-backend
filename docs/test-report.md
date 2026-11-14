@@ -1,5 +1,8 @@
 # Проверки Ocean Backend
 
+15.11.2026: возобновление сохранённых чатов — **47 Backend / 81 Node PASS**,
+три native CLI, настоящий API/FUSE и browser click resume. [Отчёт](session-resume.md).
+
 15.11.2026: выбор моделей и интерактивные вопросы — **46 Backend / 74 Node PASS**,
 нативные CLI, установленный API и браузер. [Отчёт](models-questions.md).
 
