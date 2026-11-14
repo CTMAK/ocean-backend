@@ -97,7 +97,7 @@ Frontend отображает текст, код, ссылки и действи
 
 ## Проверки и границы
 
-45 Backend tests с настоящим PostgreSQL, 71 Node unit tests, browser fixtures и
+46 Backend tests с настоящим PostgreSQL, 74 Node unit tests, browser fixtures и
 manual VM runner `sudo PYTHONPATH=. python3 -m tests.chat_native_vm` проверяют
 соответствующие слои. Native runner запускает все три pinned CLI с настоящими
 протоколами, текстом, изображениями, shell tool и cancel; upstream — детерминированный
@@ -109,3 +109,5 @@ manual VM runner `sudo PYTHONPATH=. python3 -m tests.chat_native_vm` прове�
 контейнер. Другая папка и новый агент требуют доступного административного слота.
 Изображения брендов: Simple Icons (CC0), OpenAI icon из тега 13.0.0;
 Claude/OpenCode получены с cdn.simpleicons.org и включены локально.
+
+Выбор модели текущего чата и интерактивные вопросы: [models-questions.md](models-questions.md).

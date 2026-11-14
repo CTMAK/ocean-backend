@@ -1,0 +1,13 @@
+{
+  "timestamp_utc": "2026-11-14T21:16:54.606Z",
+  "api": "browser fixtures",
+  "checks": [
+    "model choice sent with next message",
+    "previous reply retains its model",
+    "model selection survives reconnect",
+    "single and multiple question choices",
+    "custom answer",
+    "answered question history remains readonly"
+  ],
+  "browser_errors": []
+}

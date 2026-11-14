@@ -38,6 +38,7 @@ class Input(BaseModel):
 class Message(Input):
     text: str = Field(max_length=65536)
     attachments: list[Annotated[UUID,Field(strict=False)]] = Field(default_factory=list, max_length=8)
+    model: str | None = Field(default=None,min_length=1,max_length=512)
 
 
 class Upload(Input):
@@ -147,6 +148,10 @@ def submit(db, settings, owner, session_id, id, body):
     except (ValueError,UnicodeError):
         raise Problem('InvalidChatMessage',422) from None
     payload={'text':body.text,'attachments':[str(x) for x in body.attachments]}
+    if body.model is not None:
+        if any(ord(c)<32 or 0xD800<=ord(c)<=0xDFFF for c in body.model):
+            raise Problem('InvalidModel',422)
+        payload['model']=body.model
     fingerprint=settings.secrets.fingerprint(payload)
     with db.transaction():
         session_for_chat(db,owner,session_id,live=True)
@@ -170,7 +175,7 @@ def submit(db, settings, owner, session_id, id, body):
             title=' '.join(''.join(c if ord(c)>=32 else ' ' for c in body.text).split())[:100] or 'Вложения · '+attachments[0]['filename'][:80]
             db.execute('UPDATE sessions SET title=%s WHERE id=%s',(title,session_id))
         add_event(db,settings,session_id,{'kind':'user','turn_id':str(id),'item_id':str(id),
-                                       'text':body.text,'data':{'attachments':attachments}})
+                                       'text':body.text,'data':{'attachments':attachments,**({'model':body.model} if body.model else {})}})
     return {'id':id,'status':'Queued'}
 
 
@@ -225,7 +230,7 @@ def deliver(db, settings, session, worker, transport):
                 {**metadata,'content':base64.b64encode(content).decode()},uuid5(turn['id'],'upload/'+attachment),uuid4()))
             attachments.append(metadata)
         result=transport.call(node_envelope(worker,session,'chat.send',{'turn_id':str(turn['id']),
-            'text':payload['text'],'attachments':attachments},turn['id'],uuid4()))
+            'text':payload['text'],'attachments':attachments,**({'model':payload['model']} if payload.get('model') else {})},turn['id'],uuid4()))
         if result.get('accepted') is not True:
             raise Uncertain()
         db.execute("UPDATE chat_turns SET status='Running' WHERE session_id=%s AND id=%s AND status='Sending'",(session['id'],turn['id']))

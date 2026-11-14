@@ -28,7 +28,7 @@ function markdown(element,text){
  });
 }
 const Chat={
- directory:'',directorySessions:[],projectSessions:[],sessionsProject:null,sessionsObservedAt:0,connections:new Map(),items:new Map(),turnElements:new Map(),attachmentURLs:[],draft:[],cursor:0,generation:0,historyRequest:0,session:null,ws:null,timer:null,ping:null,ready:false,busy:false,launching:false,activeTurn:null,pendingSend:null,
+ directory:'',directorySessions:[],projectSessions:[],sessionsProject:null,sessionsObservedAt:0,connections:new Map(),items:new Map(),turnElements:new Map(),questionCards:new Map(),modelCatalog:new Map(),turnModels:new Map(),modelChoice:'',actualModel:null,modelsReady:false,attachmentURLs:[],draft:[],cursor:0,generation:0,historyRequest:0,session:null,ws:null,timer:null,ping:null,ready:false,busy:false,launching:false,activeTurn:null,pendingSend:null,
  async refreshConnections(){const {data}=await api('/agent-connections');this.connections=new Map(data.items.map(v=>[v.agent_type,v]));},
  updateDirectory(){
   $('selected-directory').textContent=this.directory||'Корень проекта';$('history-directory').textContent=this.directory||'Корень проекта';
@@ -126,6 +126,8 @@ const Chat={
  disconnect(){this.generation++;clearTimeout(this.timer);clearInterval(this.ping);if(this.ws){this.ws.onclose=null;this.ws.close();this.ws=null;}},
  clear(){
   this.items.clear();this.turnElements.clear();this.cursor=0;this.ready=false;this.busy=false;this.activeTurn=null;this.pendingSend=null;
+  this.questionCards.clear();this.modelCatalog.clear();this.turnModels.clear();this.modelsReady=false;this.actualModel=null;
+  this.modelChoice=this.session?sessionStorage.getItem('ocean-chat-model/'+this.session.id)||'':'';this.renderModels();
   for(const url of this.attachmentURLs)URL.revokeObjectURL(url);this.attachmentURLs=[];this.draft=[];$('chat-attachments').replaceChildren();
   $('chat-feed').replaceChildren();const empty=make('div');empty.id='chat-empty';empty.append(make('div','empty-symbol','✦'),make('h2',null,'С чем поработаем?'),make('p',null,'Выберите папку слева и нажмите агента.'));$('chat-feed').append(empty);
   $('chat-title').textContent='Начните разговор';$('chat-agent').textContent='Ocean';$('chat-state').textContent='';$('chat-input').value='';$('chat-error').hidden=true;this.updateButtons();
@@ -159,7 +161,21 @@ const Chat={
   const live=this.session?.harness_version==='chat-v1'&&this.session.status==='Running'&&this.ready&&this.nativeAlive;
   $('chat-input').disabled=!live;$('chat-send').disabled=!live||this.busy||this.sending;$('chat-attach').disabled=!live||this.busy;
   $('chat-cancel').hidden=!this.busy||!live;$('chat-end').hidden=this.session?.status!=='Running';
+  $('chat-model').disabled=!live||!this.modelsReady;
   for(const button of document.querySelectorAll('.agent-launch'))button.disabled=this.launching;
+ },
+ renderModels(){
+  const select=$('chat-model');select.replaceChildren();const current=make('option',null,this.modelsReady?'Текущая модель агента':'Получаем модели…');current.value='';select.append(current);
+  for(const model of this.modelCatalog.values()){const option=make('option',null,model.name||model.id);option.value=model.id;select.append(option);}
+  if(this.modelsReady&&this.modelChoice&&!this.modelCatalog.has(this.modelChoice))this.modelChoice='';
+  select.value=this.modelChoice;this.updateButtons();
+ },
+ setModel(event){
+  const model=event.data.model||event.data.id;if(!model)return;
+  this.actualModel=model;$('chat-agent').textContent=agentNames[this.session.agent_type]+' · '+model;
+  const id=event.data.id||model;if(!this.modelCatalog.has(id))this.modelCatalog.set(id,{id,name:model,resolved:model});
+  if(event.turn_id){this.turnModels.set(event.turn_id,model);for(const item of this.items.values())if(item.author&&item.turn===event.turn_id&&!item.element.classList.contains('user'))item.author.textContent=agentNames[this.session.agent_type]+' · '+model;}
+  this.renderModels();
  },
  error(text){$('chat-error').textContent=text;$('chat-error').hidden=false;},
  scroll(){const feed=$('chat-feed');if(feed.scrollHeight-feed.scrollTop-feed.clientHeight<250)feed.scrollTop=feed.scrollHeight;},
@@ -169,7 +185,8 @@ const Chat={
   const row=make('div','chat-message '+(event.kind==='user'?'user':'assistant')),avatar=make('div','chat-avatar');
   if(event.kind==='user')avatar.textContent='Вы';else avatar.append(icon(this.session.agent_type));
   const main=make('div','message-main'),body=make('div','message-body'),author=make('div','message-author',event.kind==='user'?'Вы':agentNames[this.session.agent_type]);main.append(author,body);row.append(avatar,main);$('chat-feed').append(row);
-  item={element:row,body,main,text:'',turn:event.turn_id};this.items.set(key,item);
+  if(event.kind!=='user'&&this.turnModels.has(event.turn_id))author.textContent+=' · '+this.turnModels.get(event.turn_id);
+  item={element:row,body,main,author,text:'',turn:event.turn_id};this.items.set(key,item);
   if(event.kind==='user'){const status=make('div','turn-status','Отправлено');main.append(status);this.turnElements.set(event.turn_id,status);}
   return item;
  },
@@ -193,11 +210,19 @@ const Chat={
   else if(event.kind==='turn_completed'){
    this.busy=false;this.activeTurn=null;const state={completed:'Ответ завершён',cancelled:'Ответ остановлен',failed:'Ошибка ответа'}[event.data.status]||'Ответ завершён';
    this.turnElements.get(event.turn_id)?.replaceChildren(document.createTextNode(state));
-   for(const question of document.querySelectorAll('.question-card'))question.remove();this.loadHistory().catch(()=>{});loadFiles().catch(()=>{});
-  }else if(event.kind==='ready'){this.ready=true;this.nativeAlive=true;if(event.data.model)$('chat-agent').textContent=agentNames[this.session.agent_type]+' · '+event.data.model;}
+   for(const [id,question] of this.questionCards)if(question.turn===event.turn_id&&!question.answered)this.closeQuestion(id);
+   this.loadHistory().catch(()=>{});loadFiles().catch(()=>{});
+  }else if(event.kind==='ready'){this.ready=true;this.nativeAlive=true;if(event.data.model)this.setModel(event);}
+  else if(event.kind==='models'){
+   this.modelCatalog=new Map((event.data.items||[]).filter(m=>typeof m.id==='string'&&m.id.length<=512).map(m=>[m.id,m]));this.modelsReady=true;
+   if(event.data.current&&!this.actualModel)this.actualModel=event.data.current;
+   this.renderModels();if(this.actualModel)$('chat-agent').textContent=agentNames[this.session.agent_type]+' · '+this.actualModel;
+  }else if(event.kind==='model')this.setModel(event);
   else if(event.kind==='error'||event.kind==='delivery_error'){if(event.data.code!=='AgentExited'||this.session.status!=='Stopped')this.error(event.text||event.data.code||'Ошибка агента');if(event.turn_id)this.turnElements.get(event.turn_id)?.replaceChildren(document.createTextNode(event.kind==='delivery_error'?'Доставка не подтверждена':'Ошибка ответа'));}
   else if(event.kind==='auth')this.auth(event.data);
   else if(event.kind==='question')this.question(event);
+  else if(event.kind==='question_answered')this.closeQuestion(event.data.request_id,event.data.answers);
+  else if(event.kind==='question_closed')this.closeQuestion(event.data.request_id);
   else if(event.kind==='activity'&&event.text){const notice=make('div','chat-notice',event.text);feed.append(notice);}
   this.updateButtons();if(atBottom)feed.scrollTop=feed.scrollHeight;
  },
@@ -211,13 +236,48 @@ const Chat={
   }else if(data.error){$('connect-status').textContent=data.error;$('connect-submit').disabled=false;}
  },
  question(event){
-  const card=make('form','question-card'),inputs=[];card.append(make('strong',null,'Вопрос агента'));
-  for(const [index,q] of (event.data.questions||[]).entries()){
-   const label=make('label',null,q.question||q.header||'Уточнение');const field=q.options?.length?make('select'):make('input');
-   if(q.options?.length){for(const option of q.options){const opt=make('option',null,option.label);opt.value=option.label;field.append(opt);}const other=make('option',null,'Свой ответ');other.value='__custom__';field.append(other);}
-   const custom=make('input');custom.placeholder='Ваш ответ';custom.hidden=!!q.options?.length;field.onchange=()=>{custom.hidden=field.value!=='__custom__';};label.append(field,custom);card.append(label);inputs.push({id:q.id||q.question||q.header||String(index),field,custom});
+  const id=event.data.request_id;if(!id||this.questionCards.has(id))return;
+  const card=make('form','question-card'),fields=[],status=make('p','question-status');card.dataset.request=id;card.append(make('strong',null,'Вопрос агента'));
+  const entry={card,fields,status,turn:event.turn_id,clientId:crypto.randomUUID(),answered:false};this.questionCards.set(id,entry);
+  const answers=()=>Object.fromEntries(fields.map(field=>[field.id,field.free?[field.free.value.trim()]:field.choices.filter(c=>c.input.checked).map(c=>c.custom?c.custom.value.trim():c.value)]));
+  const update=()=>{send.disabled=!fields.length||Object.values(answers()).some(values=>!values.length||values.some(v=>!v));};
+  for(const [index,q] of (event.data.questions||[]).slice(0,20).entries()){
+   const group=make('fieldset'),legend=make('legend',null,q.question||q.header||'Уточнение');group.append(legend);
+   const field={id:q.id||q.question||q.header||String(index),choices:[],secret:!!q.isSecret};fields.push(field);
+   const options=(q.options||[]).slice(0,20),multiple=!!(q.multiSelect||q.multiple);
+   if(multiple)group.append(make('p','hint','Можно выбрать несколько вариантов'));
+   if(!options.length){field.free=make(q.isSecret?'input':'textarea');if(q.isSecret)field.free.type='password';field.free.placeholder='Ваш ответ';field.free.required=true;field.free.maxLength=4096;field.free.oninput=update;group.append(field.free);}
+   else{
+    const add=(label,description,custom=false)=>{
+     const row=make('label','question-option'),input=make('input'),text=make('span');input.type=multiple?'checkbox':'radio';input.name='question-'+id+'-'+index;
+     text.append(make('strong',null,label));if(description)text.append(make('small',null,description));row.append(input,text);group.append(row);
+     const choice={input,value:label};field.choices.push(choice);
+     if(custom){choice.custom=make(q.isSecret?'input':'textarea');if(q.isSecret)choice.custom.type='password';choice.custom.placeholder='Напишите свой вариант';choice.custom.maxLength=4096;choice.custom.hidden=true;choice.custom.oninput=update;group.append(choice.custom);}
+     input.onchange=()=>{for(const item of field.choices)if(item.custom)item.custom.hidden=!item.input.checked;update();};
+    };
+    for(const option of options)add(option.label,option.description);
+    if(q.isOther!==false&&q.custom!==false)add('Свой ответ','',true);
+   }
+   card.append(group);
   }
-  const send=make('button',null,'Ответить');card.append(send);card.onsubmit=async e=>{e.preventDefault();send.disabled=true;try{await this.control('answer',{request_id:event.data.request_id,answers:Object.fromEntries(inputs.map(v=>[v.id,[v.field.value==='__custom__'?v.custom.value:v.field.value]]))});card.remove();}catch(error){send.disabled=false;this.error(error.message);}};$('chat-feed').append(card);
+  const send=make('button',null,'Отправить ответ');send.disabled=true;card.append(status,send);entry.send=send;
+  card.onsubmit=async e=>{e.preventDefault();if(send.disabled)return;send.disabled=true;const values=answers();status.textContent='Отправляем ответ…';
+   try{await this.control('answer',{request_id:id,answers:values},entry.clientId);if(!entry.answered)status.textContent='Ответ отправлен. Ожидаем продолжения…';}
+   catch(error){status.textContent=error.message;update();}
+  };
+  if(this.session.status!=='Running')this.closeQuestion(id);$('chat-feed').append(card);
+ },
+ closeQuestion(id,answers){
+  const entry=this.questionCards.get(id);if(!entry||entry.answered)return;
+  if(answers){entry.answered=true;entry.card.dataset.answered='true';
+   for(const field of entry.fields){const values=answers[field.id]||[];
+    if(field.free)field.free.value=values.join(', ');
+    for(const choice of field.choices){if(choice.custom){const own=values.filter(v=>!field.choices.some(c=>!c.custom&&c.value===v));choice.input.checked=own.length>0;choice.custom.hidden=!own.length;choice.custom.value=own.join(', ');}else choice.input.checked=values.includes(choice.value);}
+   }
+   entry.status.textContent='Вы ответили: '+entry.fields.map(field=>field.secret?'[скрытый ответ]':(answers[field.id]||[]).join(', ')).join(' · ');
+  }else entry.status.textContent='Вопрос закрыт';
+  for(const input of entry.card.querySelectorAll('input,textarea,button'))input.disabled=true;
+  entry.send.hidden=true;
  },
  async attachment(parent,attachment){
   const session=this.session?.id;if(!session)return;
@@ -240,16 +300,17 @@ const Chat={
  async send(){
   if(!this.session||this.busy||this.sending)return;const text=$('chat-input').value;if(!text.trim()&&!this.draft.length)return;
   const session=this.session.id,attachments=this.draft.map(v=>v.id);
-  const same=this.pendingSend?.text===text&&JSON.stringify(this.pendingSend.attachments)===JSON.stringify(attachments);
-  const pending=same?this.pendingSend:{id:crypto.randomUUID(),text,attachments};this.pendingSend=pending;this.sending=true;this.updateButtons();$('chat-error').hidden=true;
-  try{await api(`/sessions/${session}/chat/messages/${pending.id}`,{method:'PUT',body:JSON.stringify({text,attachments})});
+  const model=this.modelChoice||null;
+  const same=this.pendingSend?.text===text&&this.pendingSend?.model===model&&JSON.stringify(this.pendingSend.attachments)===JSON.stringify(attachments);
+  const pending=same?this.pendingSend:{id:crypto.randomUUID(),text,attachments,model};this.pendingSend=pending;this.sending=true;this.updateButtons();$('chat-error').hidden=true;
+  try{await api(`/sessions/${session}/chat/messages/${pending.id}`,{method:'PUT',body:JSON.stringify({text,attachments,...(model?{model}:{})})});
    if(this.session?.id!==session)return;
    this.apply({kind:'user',turn_id:pending.id,item_id:pending.id,text,data:{attachments:this.draft}});this.busy=true;this.activeTurn=pending.id;$('chat-input').value='';this.draft=[];this.renderDraft();await this.loadHistory();
   }catch(error){this.error(error.message+' При повторной отправке неизменённого сообщения используется тот же ID.');}
   finally{this.sending=false;this.updateButtons();}
  },
- async control(action,extra={}){
-  if(!this.session)return;const {data}=await api(`/sessions/${this.session.id}/chat/control`,{method:'POST',body:JSON.stringify({id:crypto.randomUUID(),action,...extra})});return data;
+ async control(action,extra={},id=crypto.randomUUID()){
+  if(!this.session)return;const {data}=await api(`/sessions/${this.session.id}/chat/control`,{method:'POST',body:JSON.stringify({id,action,...extra})});return data;
  },
  async setup(event){
   event.preventDefault();const agent=this.setupAgent;$('connect-submit').disabled=true;$('connect-status').textContent='Подключаем…';
@@ -280,6 +341,7 @@ $('chat-feed').ondragover=e=>e.preventDefault();$('chat-feed').ondrop=e=>{e.prev
 $('chat-cancel').onclick=()=>Chat.control('cancel',{turn_id:Chat.activeTurn}).catch(e=>Chat.error(e.message));
 $('chat-end').onclick=()=>$('stop').click();$('chat-config').onclick=()=>showAgentSettings(Chat.session.agent_type);
 $('chat-account').onclick=()=>Chat.showConnect(Chat.session.agent_type);
+$('chat-model').onchange=()=>{Chat.modelChoice=$('chat-model').value;if(Chat.session)sessionStorage.setItem('ocean-chat-model/'+Chat.session.id,Chat.modelChoice);};
 $('connect-form').onsubmit=e=>Chat.setup(e);$('connect-close').onclick=()=>$('connect-agent').close();
 $('connect-agent').addEventListener('close',()=>{Chat.authRequested=false;$('connect-key').value='';});
 $('connect-method').onchange=()=>{$('connect-api-fields').hidden=$('connect-method').value!=='api';$('connect-submit').textContent=$('connect-method').value==='api'?'Сохранить и открыть чат':'Войти через ChatGPT';};

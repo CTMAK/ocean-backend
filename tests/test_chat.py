@@ -101,3 +101,21 @@ def test_websocket_history_reconnect_and_origin(lab):
             raise AssertionError('Wrong origin accepted')
     except WebSocketDisconnect as error:
         assert error.code==1008
+
+
+def test_model_choice_is_encrypted_idempotent_and_bound_to_message(lab):
+    project=lab.project();session=launch(lab,project);id=uuid4()
+    url=f'/sessions/{session}/chat/messages/{id}'
+    body={'text':'Другой моделью','model':'fixture/model-two'}
+    assert lab.request('PUT',url,json=body).status_code==202
+    assert lab.request('PUT',url,json=body).status_code==202
+    assert lab.request('PUT',url,json={**body,'model':'fixture/model-three'}).status_code==409
+    tick(lab.db,lab.settings,lab.service.factory)
+    sent=next(v[2]['data'] for v in lab.service.calls if v[1]=='chat.send')
+    assert sent['model']=='fixture/model-two'
+    events=lab.request('GET',f'/sessions/{session}/chat/events').json()['items']
+    assert events[0]['data']['model']=='fixture/model-two'
+    stored=lab.db.execute('SELECT body_secret FROM chat_turns WHERE session_id=%s',(session,)).fetchone()
+    assert b'fixture/model-two' not in bytes(stored['body_secret'])
+    assert lab.request('PUT',f'/sessions/{session}/chat/messages/{uuid4()}',json={'text':'test','model':'bad\nmodel'}).status_code==422
+    assert lab.request('PUT',f'/sessions/{session}/chat/messages/{uuid4()}',content=b'{"text":"test","model":"bad\\ud800model"}').status_code==422
