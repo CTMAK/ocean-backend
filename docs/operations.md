@@ -93,3 +93,25 @@ inventory не освобождает lock. Операции force-unlock и rec
 Storage/Node PKI, grants и состояние активных сессий не изменяются миграцией.
 
 Чат `/chat`, протоколы и backup attachments описаны в [chat.md](chat.md).
+
+## Caddy на отдельном сервере локальной сети
+
+На стенде 15.11.2026 API переведён на `0.0.0.0:8080` через systemd drop-in
+`/etc/systemd/system/ocean-backend-api.service.d/lan.conf`.
+Пример: [ocean-backend-api-lan.conf](../examples/ocean-backend-api-lan.conf).
+После установки drop-in: `sudo systemctl daemon-reload` и
+`sudo systemctl restart ocean-backend-api`. В `auth.origins` конфигурации Backend
+добавлен `https://ocean.rowolfs.ru` для CORS и проверки WebSocket Origin.
+
+На отдельном Caddy upstream должен указывать на LAN-адрес Backend:
+
+```caddyfile
+ocean.rowolfs.ru {
+    reverse_proxy 192.168.1.93:8080
+}
+```
+
+Проверены `http://192.168.1.93:8080/ready` и
+`https://ocean.rowolfs.ru/ready`: HTTP 200, database/orchestration/dependencies true.
+Настройка listener сохраняется при перезапуске systemd; контейнеры агентов при
+перезапуске HTTP API продолжают работать независимо.
