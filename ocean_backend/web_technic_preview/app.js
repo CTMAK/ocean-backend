@@ -199,13 +199,13 @@ let configRevision = null, configRequest = 0, loadedConfigAgent = null, fileRequ
 async function loadAgentSettings() {
   const {data} = await api('/agent-settings');
   $('agent-configs').replaceChildren();
-  for (const config of data.items.filter(item=>item.configured)) {
+  for (const config of data.items) {
     const button=document.createElement('button');
     button.textContent=`${agentNames[config.agent_type]} · ${config.filename}`;
     button.onclick=()=>showAgentSettings(config.agent_type);
     $('agent-configs').append(button);
   }
-  if (!$('agent-configs').children.length) $('agent-configs').textContent='Настройки ещё не добавлены';
+  if (!$('agent-configs').children.length) $('agent-configs').textContent='Настройки агентов недоступны';
 }
 async function readAgentSettings() {
   const request=++configRequest, agent=$('config-agent').value;
@@ -227,7 +227,6 @@ function showAgentSettings(agent) {
   readAgentSettings();
 }
 $('config-agent').onchange=()=>{ $('config-model').value=''; $('config-url').value=''; $('config-key').value=''; readAgentSettings(); };
-$('add-agent').onclick=()=>showAgentSettings($('agent').value);
 $('configure-agent').onclick=()=>showAgentSettings($('agent').value);
 $('close-agent-config').onclick=()=>{ $('config-key').value=''; $('agent-dialog').close(); };
 $('agent-dialog').addEventListener('close',()=>{configRequest++; loadedConfigAgent=null; $('config-key').value=''; $('config-content').value='';});

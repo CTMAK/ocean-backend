@@ -276,8 +276,10 @@ def ingest(db, settings, session, result):
         db.execute('UPDATE chat_streams SET native_alive=%s,updated_at=clock_timestamp() WHERE session_id=%s',
                    (alive or result.get('has_more') is True,session['id']))
         if not alive and not result.get('has_more'):
-            db.execute("UPDATE chat_turns SET status='Failed',error_code='AgentExited' WHERE session_id=%s AND status=ANY(%s)",
-                       (session['id'],list(ACTIVE)))
+            ended=db.execute("UPDATE chat_turns SET status='Failed',error_code='AgentExited' WHERE session_id=%s AND status=ANY(%s) RETURNING id",
+                       (session['id'],list(ACTIVE))).fetchall()
+            for turn in ended:
+                add_event(db,settings,session['id'],{'kind':'turn_completed','turn_id':str(turn['id']),'text':'','data':{'status':'failed','code':'AgentExited'}})
 
 
 def tick(db, settings, factory):

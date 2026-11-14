@@ -1,0 +1,19 @@
+{
+  "timestamp_utc": "2026-11-14T22:18:25.961Z",
+  "api": "browser fixtures",
+  "checks": [
+    "model choice sent with next message",
+    "previous reply retains its model",
+    "model selection survives reconnect",
+    "single and multiple question choices",
+    "custom answer",
+    "answered question history remains readonly",
+    "stopped history click resumes exactly once",
+    "same session UUID and epoch 2",
+    "history retained after resume",
+    "three default configuration buttons",
+    "add button and hint removed",
+    "Ocean technical preview heading"
+  ],
+  "browser_errors": []
+}

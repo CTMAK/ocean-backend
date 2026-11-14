@@ -101,9 +101,14 @@ def submit(db, settings, actor, key, kind, inputs, *, trace, project_id=None, se
                 session = owned_session(db, actor, session_id)
                 scope = session["scope"]
             if kind in {"session.launch", "session.resume"}:
-                if session and session['harness_version'] in {'terminal-v1','chat-v1'}:
+                native_resume = bool(session and session['harness_version']=='chat-v1')
+                if session and session['harness_version']=='terminal-v1':
                     raise Problem('TerminalRestoreUnsupported')
-                if session and (session["status"] != "Finished" or not session["generation"]):
+                if native_resume:
+                    if session['status']!='Stopped' or not session['fenced']:
+                        raise Problem('InvalidSessionState')
+                    inputs={**inputs,'agent_type':session['agent_type'],'interface':'chat','terminal_owner_id':str(actor)}
+                elif session and (session["status"] != "Finished" or not session["generation"]):
                     raise Problem("InvalidSessionState")
                 locks = db.execute("SELECT scope FROM directory_locks WHERE project_id=%s", (project_id,))
                 if any(overlaps(scope, row["scope"]) for row in locks):

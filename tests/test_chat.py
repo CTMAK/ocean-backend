@@ -119,3 +119,19 @@ def test_model_choice_is_encrypted_idempotent_and_bound_to_message(lab):
     assert b'fixture/model-two' not in bytes(stored['body_secret'])
     assert lab.request('PUT',f'/sessions/{session}/chat/messages/{uuid4()}',json={'text':'test','model':'bad\nmodel'}).status_code==422
     assert lab.request('PUT',f'/sessions/{session}/chat/messages/{uuid4()}',content=b'{"text":"test","model":"bad\\ud800model"}').status_code==422
+
+
+def test_chat_resume_keeps_uuid_history_and_requires_stopped_fenced_session(lab):
+    project=lab.project();session=launch(lab,project)
+    lab.request('PUT',f'/sessions/{session}/chat/messages/{uuid4()}',json={'text':'Сохранённый диалог'})
+    tick(lab.db,lab.settings,lab.service.factory);tick(lab.db,lab.settings,lab.service.factory)
+    assert lab.request('POST',f'/sessions/{session}/resume',key=str(uuid4())).status_code==409
+    assert lab.complete(lab.accept('POST',f'/sessions/{session}/stop'))['status']=='Succeeded'
+    before=lab.request('GET',f'/sessions/{session}/chat/events').json()['items']
+    operation=lab.accept('POST',f'/sessions/{session}/resume')
+    result=lab.complete(operation);assert result['status']=='Succeeded',result
+    row=lab.request('GET',f'/sessions/{session}').json()
+    assert row['id']==session and row['epoch']==2 and row['status']=='Running'
+    assert lab.request('GET',f'/sessions/{session}/chat/events').json()['items']==before
+    prepare=[v[2]['data'] for v in lab.service.calls if v[1]=='session.prepare'][-1]
+    assert prepare['from_epoch']==1 and not prepare['restore']

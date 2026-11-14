@@ -22,4 +22,4 @@ test = ["pytest==9.2.0", "httpx2==2.16.0"]
 include = ["ocean_backend*"]
 
 [tool.setuptools.package-data]
-ocean_backend = ["web/*"]
+ocean_backend = ["web_technic_preview/*"]

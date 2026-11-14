@@ -72,16 +72,29 @@ const Chat={
   sessions.sort((a,b)=>b.created_at.localeCompare(a.created_at));this.directorySessions=sessions.filter(s=>s.scope===directory&&['chat-v1','terminal-v1'].includes(s.harness_version));
   $('directory-sessions').replaceChildren();
   for(const session of this.directorySessions){
-   const button=make('button','history-entry');button.setAttribute('aria-current',String(selected?.id===session.id));button.append(icon(session.agent_type));
+   const button=make('button','history-entry');button.dataset.session=session.id;button.setAttribute('aria-current',String(selected?.id===session.id));button.append(icon(session.agent_type));
    const labels=make('span');labels.append(make('strong',null,session.title));
    const status={Running:'работает',Stopped:'завершена',Exited:'агент завершился',Launching:'запускается',RecoveryRequired:'требует проверки',Failed:'ошибка'}[session.status]||session.status;
    labels.append(make('small',null,`${agentNames[session.agent_type]||session.agent_type} · ${status}`));
    labels.append(make('small',null,new Date(session.created_at).toLocaleString('ru-RU',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})));
    if(session.harness_version==='terminal-v1')labels.append(make('small',null,'Технический терминал'));
    button.append(labels);button.disabled=!['Running','Stopped','Exited','RecoveryRequired'].includes(session.status)||(session.harness_version==='terminal-v1'&&!['Running','Exited','RecoveryRequired'].includes(session.status));
-   button.onclick=()=>{if(session.harness_version==='chat-v1')this.attach(session);else connectTerminal(session);};$('directory-sessions').append(button);
+   button.onclick=()=>{if(session.harness_version==='chat-v1')this.openSession(session);else connectTerminal(session);};$('directory-sessions').append(button);
   }
   if(!this.directorySessions.length)$('directory-sessions').append(make('p','hint','В этой папке ещё нет сессий'));
+ },
+ async openSession(session){
+  if(session.status!=='Stopped')return this.attach(session);
+  if(this.launching)return;
+  this.launching=true;
+  try{
+   await this.attach(session);$('chat-state').textContent='Возобновляем сессию…';this.updateButtons();
+   const {data:current}=await api('/sessions/'+session.id);
+   if(current.status==='Stopped')await waitOperation(await api('/sessions/'+session.id+'/resume',{method:'POST'}));
+   else if(current.status!=='Running')throw new Error('Сессия уже запускается. Обновите историю через несколько секунд.');
+   const {data}=await api('/sessions/'+session.id);await this.attach(data);
+  }catch(error){this.error('Не удалось возобновить сессию: '+error.message);}
+  finally{this.launching=false;this.updateButtons();}
  },
  async startAgent(agent,{force=false}={}){
   if(this.launching)return;if(!$('project').value){message('Сначала выберите проект');return;}
@@ -160,7 +173,7 @@ const Chat={
  updateButtons(){
   const live=this.session?.harness_version==='chat-v1'&&this.session.status==='Running'&&this.ready&&this.nativeAlive;
   $('chat-input').disabled=!live;$('chat-send').disabled=!live||this.busy||this.sending;$('chat-attach').disabled=!live||this.busy;
-  $('chat-cancel').hidden=!this.busy||!live;$('chat-end').hidden=this.session?.status!=='Running';
+  $('chat-cancel').hidden=!this.busy||!live;$('chat-end').hidden=!['Running','Exited','RecoveryRequired'].includes(this.session?.status);
   $('chat-model').disabled=!live||!this.modelsReady;
   for(const button of document.querySelectorAll('.agent-launch'))button.disabled=this.launching;
  },
@@ -212,7 +225,7 @@ const Chat={
    this.turnElements.get(event.turn_id)?.replaceChildren(document.createTextNode(state));
    for(const [id,question] of this.questionCards)if(question.turn===event.turn_id&&!question.answered)this.closeQuestion(id);
    this.loadHistory().catch(()=>{});loadFiles().catch(()=>{});
-  }else if(event.kind==='ready'){this.ready=true;this.nativeAlive=true;if(event.data.model)this.setModel(event);}
+  }else if(event.kind==='ready'){if(!this.session.epoch||this.session.epoch<=1||event.data.epoch===this.session.epoch){this.ready=true;this.nativeAlive=true;}if(event.data.model)this.setModel(event);}
   else if(event.kind==='models'){
    this.modelCatalog=new Map((event.data.items||[]).filter(m=>typeof m.id==='string'&&m.id.length<=512).map(m=>[m.id,m]));this.modelsReady=true;
    if(event.data.current&&!this.actualModel)this.actualModel=event.data.current;

@@ -206,7 +206,7 @@ def create_app(settings=None, verifier=None):
                        allow_methods=["GET", "POST", "PUT", "DELETE"],
                        allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
                        expose_headers=["Location", "X-Trace-Id"])
-    web = Path(__file__).with_name('web')
+    web = Path(__file__).with_name('web_technic_preview')
     if web.is_dir():
         app.mount('/terminal/assets', StaticFiles(directory=web), name='terminal-assets')
 

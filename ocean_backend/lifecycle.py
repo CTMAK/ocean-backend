@@ -42,6 +42,7 @@ def grant_available(execution, grant=None):
 
 def launch(execution, restore):
     session = execution.session
+    native_resume=restore and session['harness_version']=='chat-v1'
     require(session["status"] == "Launching", "InvalidSessionState")
     execution.file_barrier(before_only=True)
     if not execution.acked("grant"):
@@ -59,7 +60,7 @@ def launch(execution, restore):
             and isinstance(grant["grant_id"], str) and re.fullmatch(r"[0-9a-f]{32}", grant["grant_id"])
             and isinstance(grant["token"], str) and 20 <= len(grant["token"]) <= 512
             and type(grant["epoch"]) is int and grant["epoch"] > 0 and valid_timestamp(grant["expires_at"]))
-    require(grant["generation"] == (str(session["generation"]) if restore else None), "GenerationChanged")
+    require(grant["generation"] == (str(session["generation"]) if restore and not native_resume else None), "GenerationChanged")
     require(grant["epoch"] == (execution.data["previous_epoch"] + 1 if restore else 1), "EpochConflict")
     require(time.time() < grant["expires_at"], "LeaseExpired")
     if not session["grant_id"]:
@@ -71,7 +72,9 @@ def launch(execution, restore):
         require(session["grant_id"] == grant["grant_id"] and session["epoch"] == grant["epoch"])
     grant_available(execution, grant)
     terminal = session['harness_version'] in {'terminal-v1','chat-v1'}
-    prepare_data = {"grant": grant, "restore": restore, "native_session_id": session["native_id"]}
+    prepare_data = {"grant": grant, "restore": restore and not native_resume, "native_session_id": session["native_id"]}
+    if native_resume:
+        prepare_data['from_epoch']=execution.data['previous_epoch']
     if terminal:
         prepare_data['terminal_agent'] = session['agent_type']
         if session['harness_version'] == 'chat-v1':
