@@ -1,11 +1,13 @@
 {
-  "timestamp_utc": "2026-11-14T20:14:34.798Z",
+  "timestamp_utc": "2026-11-14T20:17:25.002Z",
   "api": "deployed Backend/Node/Storage",
   "checks": [
     "real Ocean login",
     "three native histories",
     "authorized image previews",
     "stopped history readonly",
+    "native IDs scoped by turn",
+    "normal stop without error banner",
     "technical terminal retained"
   ],
   "browser_errors": []

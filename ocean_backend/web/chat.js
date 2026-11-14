@@ -123,7 +123,7 @@ const Chat={
   ws.onopen=()=>{ws.send(JSON.stringify({type:'auth',token,after:this.cursor}));this.ping=setInterval(()=>{if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'ping'}));},15000);};
   ws.onmessage=event=>{
    if(generation!==this.generation)return;const data=JSON.parse(event.data);
-   if(data.type==='attached'){message('Чат подключён. Можно закрыть вкладку и вернуться к этой сессии.');}
+   if(data.type==='attached'){message(this.session.status==='Stopped'?'Открыта сохранённая история сессии.':'Чат подключён. Можно закрыть вкладку и вернуться к этой сессии.');}
    if(data.type==='event'){if(data.event.sequence<=this.cursor)return;this.apply(data.event);this.cursor=data.event.sequence;}
    if(data.type==='state'){
     this.session.status=data.status;selected.status=data.status;this.activeTurn=data.turns[0]?.id||null;this.busy=data.turns.length>0;this.nativeAlive=data.alive&&data.agent_connected;
@@ -144,7 +144,7 @@ const Chat={
  error(text){$('chat-error').textContent=text;$('chat-error').hidden=false;},
  scroll(){const feed=$('chat-feed');if(feed.scrollHeight-feed.scrollTop-feed.clientHeight<250)feed.scrollTop=feed.scrollHeight;},
  messageItem(event){
-  const key=(event.kind==='user'?'user:':'assistant:')+(event.item_id||event.turn_id);let item=this.items.get(key);
+  const key=(event.kind==='user'?'user:':'assistant:')+(event.turn_id||'')+':'+(event.item_id||event.turn_id);let item=this.items.get(key);
   if(item)return item;$('chat-empty')?.remove();
   const row=make('div','chat-message '+(event.kind==='user'?'user':'assistant')),avatar=make('div','chat-avatar');
   if(event.kind==='user')avatar.textContent='Вы';else avatar.append(icon(this.session.agent_type));
@@ -164,7 +164,7 @@ const Chat={
    const item=this.messageItem(event);item.text=event.kind==='delta'?item.text+event.text:event.text;
    if(!item.scheduled){item.scheduled=true;requestAnimationFrame(()=>{item.scheduled=false;markdown(item.body,item.text);if(atBottom)feed.scrollTop=feed.scrollHeight;});}
   }else if(event.kind==='tool'||event.kind==='tool_delta'){
-   $('chat-empty')?.remove();const key='tool:'+event.item_id;let item=this.items.get(key);
+   $('chat-empty')?.remove();const key='tool:'+(event.turn_id||'')+':'+event.item_id;let item=this.items.get(key);
    if(!item){const element=make('details','chat-tool'),title=make('summary',null,'Действие агента'),output=make('pre');element.append(title,output);feed.append(element);item={element,title,output,text:''};this.items.set(key,item);}
    if(event.kind==='tool_delta')item.text+=event.text;else if(event.text)item.text=event.text;
    item.output.textContent=item.text;if(event.data.title||event.data.name)item.title.textContent=event.data.title||event.data.name;
@@ -175,7 +175,7 @@ const Chat={
    this.turnElements.get(event.turn_id)?.replaceChildren(document.createTextNode(state));
    for(const question of document.querySelectorAll('.question-card'))question.remove();this.loadHistory().catch(()=>{});loadFiles().catch(()=>{});
   }else if(event.kind==='ready'){this.ready=true;this.nativeAlive=true;if(event.data.model)$('chat-agent').textContent=agentNames[this.session.agent_type]+' · '+event.data.model;}
-  else if(event.kind==='error'||event.kind==='delivery_error'){this.error(event.text||event.data.code||'Ошибка агента');if(event.turn_id)this.turnElements.get(event.turn_id)?.replaceChildren(document.createTextNode(event.kind==='delivery_error'?'Доставка не подтверждена':'Ошибка ответа'));}
+  else if(event.kind==='error'||event.kind==='delivery_error'){if(event.data.code!=='AgentExited'||this.session.status!=='Stopped')this.error(event.text||event.data.code||'Ошибка агента');if(event.turn_id)this.turnElements.get(event.turn_id)?.replaceChildren(document.createTextNode(event.kind==='delivery_error'?'Доставка не подтверждена':'Ошибка ответа'));}
   else if(event.kind==='auth')this.auth(event.data);
   else if(event.kind==='question')this.question(event);
   else if(event.kind==='activity'&&event.text){const notice=make('div','chat-notice',event.text);feed.append(notice);}
