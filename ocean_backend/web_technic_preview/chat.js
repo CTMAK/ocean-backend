@@ -138,7 +138,7 @@ const Chat={
  },
  disconnect(){this.generation++;clearTimeout(this.timer);clearInterval(this.ping);if(this.ws){this.ws.onclose=null;this.ws.close();this.ws=null;}},
  clear(){
-  this.items.clear();this.turnElements.clear();this.cursor=0;this.ready=false;this.busy=false;this.activeTurn=null;this.pendingSend=null;
+  this.items.clear();this.turnElements.clear();this.cursor=0;this.ready=false;this.busy=false;this.activeTurn=null;this.pendingSend=null;this.lastErrorCode=null;
   this.questionCards.clear();this.modelCatalog.clear();this.turnModels.clear();this.modelsReady=false;this.actualModel=null;
   this.modelChoice=this.session?sessionStorage.getItem('ocean-chat-model/'+this.session.id)||'':'';this.renderModels();
   for(const url of this.attachmentURLs)URL.revokeObjectURL(url);this.attachmentURLs=[];this.draft=[];$('chat-attachments').replaceChildren();
@@ -225,13 +225,13 @@ const Chat={
    this.turnElements.get(event.turn_id)?.replaceChildren(document.createTextNode(state));
    for(const [id,question] of this.questionCards)if(question.turn===event.turn_id&&!question.answered)this.closeQuestion(id);
    this.loadHistory().catch(()=>{});loadFiles().catch(()=>{});
-  }else if(event.kind==='ready'){if(!this.session.epoch||this.session.epoch<=1||event.data.epoch===this.session.epoch){this.ready=true;this.nativeAlive=true;}if(event.data.model)this.setModel(event);}
+  }else if(event.kind==='ready'){if(!this.session.epoch||this.session.epoch<=1||event.data.epoch===this.session.epoch){this.ready=true;this.nativeAlive=true;if(this.lastErrorCode==='AgentExited'){$('chat-error').hidden=true;this.lastErrorCode=null;}}if(event.data.model)this.setModel(event);}
   else if(event.kind==='models'){
    this.modelCatalog=new Map((event.data.items||[]).filter(m=>typeof m.id==='string'&&m.id.length<=512).map(m=>[m.id,m]));this.modelsReady=true;
    if(event.data.current&&!this.actualModel)this.actualModel=event.data.current;
    this.renderModels();if(this.actualModel)$('chat-agent').textContent=agentNames[this.session.agent_type]+' · '+this.actualModel;
   }else if(event.kind==='model')this.setModel(event);
-  else if(event.kind==='error'||event.kind==='delivery_error'){if(event.data.code!=='AgentExited'||this.session.status!=='Stopped')this.error(event.text||event.data.code||'Ошибка агента');if(event.turn_id)this.turnElements.get(event.turn_id)?.replaceChildren(document.createTextNode(event.kind==='delivery_error'?'Доставка не подтверждена':'Ошибка ответа'));}
+  else if(event.kind==='error'||event.kind==='delivery_error'){if(event.data.code!=='AgentExited'||this.session.status!=='Stopped'){this.lastErrorCode=event.data.code;this.error(event.text||event.data.code||'Ошибка агента');}if(event.turn_id)this.turnElements.get(event.turn_id)?.replaceChildren(document.createTextNode(event.kind==='delivery_error'?'Доставка не подтверждена':'Ошибка ответа'));}
   else if(event.kind==='auth')this.auth(event.data);
   else if(event.kind==='question')this.question(event);
   else if(event.kind==='question_answered')this.closeQuestion(event.data.request_id,event.data.answers);
