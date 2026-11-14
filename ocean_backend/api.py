@@ -1,17 +1,21 @@
 import base64
 import binascii
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import psycopg
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from pathlib import Path
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from .auth import authenticate, login, logout
 from .commands import authority_ready, owned_project, owned_session, submit
@@ -70,6 +74,11 @@ class Directory(Input):
     path: PathString
 
 
+class NewSession(Directory):
+    title: str = Field(default='Новая сессия', min_length=1, max_length=200)
+    agent_type: Literal['ocean-test', 'codex', 'claude', 'opencode'] = 'ocean-test'
+
+
 class Rename(Input):
     path: PathString
     target: PathString
@@ -101,6 +110,10 @@ class Project(BaseModel):
 
 
 class Session(BaseModel):
+    title: str
+    created_at: datetime
+    last_attached_at: datetime | None
+    stopped_at: datetime | None
     id: UUID
     project_id: UUID
     scope: str
@@ -173,6 +186,19 @@ def create_app(settings=None, verifier=None):
                        allow_methods=["GET", "POST", "PUT", "DELETE"],
                        allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
                        expose_headers=["Location", "X-Trace-Id"])
+    web = Path(__file__).with_name('web')
+    if web.is_dir():
+        app.mount('/terminal/assets', StaticFiles(directory=web), name='terminal-assets')
+
+    @app.get('/terminal', include_in_schema=False)
+    def terminal_page():
+        return FileResponse(web / 'index.html')
+
+    @app.websocket('/api/v1/sessions/{session_id}/terminal')
+    async def terminal_socket(websocket: WebSocket, session_id: UUID):
+        from .terminal import attach
+        await attach(websocket, session_id, settings, lambda s, row, kind: client(s, row, kind))
+
     bearer = HTTPBearer(auto_error=False)
     prefix = "/api/v1"
 
@@ -375,9 +401,11 @@ def create_app(settings=None, verifier=None):
                       {"path": path, "expected_revision": expected_revision}, project_id=project_id)
 
     @app.post(prefix + "/projects/{project_id}/sessions", status_code=202, response_model=Accepted)
-    def launch(project_id: UUID, body: Directory, key: IdempotencyKey, request: Request, response: Response,
+    def launch(project_id: UUID, body: NewSession, key: IdempotencyKey, request: Request, response: Response,
                user=Depends(actor), db=Depends(database)):
         path_parts(body.path, root=True)
+        if not body.title.strip() or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in body.title):
+            raise Problem('InvalidSessionTitle', 422)
         return accept(request, response, db, user, key, "session.launch", body.model_dump(), project_id=project_id)
 
     @app.get(prefix + "/projects/{project_id}/sessions", response_model=Page[Session])
@@ -407,6 +435,11 @@ def create_app(settings=None, verifier=None):
     def save(session_id: UUID, key: IdempotencyKey, request: Request, response: Response,
              user=Depends(actor), db=Depends(database)):
         return accept(request, response, db, user, key, "session.save", {}, session_id=session_id)
+
+    @app.post(prefix + '/sessions/{session_id}/stop', status_code=202, response_model=Accepted)
+    def stop(session_id: UUID, key: IdempotencyKey, request: Request, response: Response,
+             user=Depends(actor), db=Depends(database)):
+        return accept(request, response, db, user, key, 'session.stop', {}, session_id=session_id)
 
     @app.post(prefix + "/sessions/{session_id}/resume", status_code=202, response_model=Accepted)
     def resume(session_id: UUID, key: IdempotencyKey, request: Request, response: Response,

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ocean · Терминал</title><link rel="stylesheet" href="/terminal/assets/xterm.css">
+<link rel="stylesheet" href="/terminal/assets/style.css"></head>
+<body><header><strong>Ocean</strong><span>Рабочие сессии</span><button id="logout" hidden>Выйти</button></header>
+<main><section id="login"><h1>Вход в Ocean</h1><form id="login-form">
+<label>Логин<input id="username" autocomplete="username" required></label>
+<label>Пароль<input id="password" type="password" autocomplete="current-password" required></label>
+<button>Войти</button></form></section>
+<section id="app" hidden><aside><label>Проект<select id="project"></select></label><button id="refresh">Обновить сессии</button>
+<form id="new-session"><h2>Новая сессия</h2><label>Тема<input id="title" maxlength="200" required placeholder="Например: исправить вход"></label>
+<label>Каталог<input id="directory" placeholder="Корень проекта — оставить пустым" maxlength="4096"></label>
+<label>Агент<select id="agent"><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="opencode">OpenCode</option></select></label>
+<button id="create">Запустить</button></form><h2>Сессии проекта</h2><div id="sessions"></div></aside>
+<article><div id="terminal-heading"><strong id="session-title">Выберите сессию</strong><button id="reconnect" disabled>Подключиться</button><button id="stop" disabled>Завершить сессию</button></div>
+<p class="hint">Закрытие вкладки не останавливает агента. Вход в аккаунт агента выполняется внутри терминала.</p><div id="terminal"></div></article></section>
+<p id="status" role="status"></p></main>
+<script src="/terminal/assets/xterm.js"></script><script src="/terminal/assets/addon-fit.js"></script><script src="/terminal/assets/app.js"></script></body></html>

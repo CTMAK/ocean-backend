@@ -104,7 +104,13 @@ def worker_observation(db, settings, factory):
                 if item.get("state") not in {"Finished", "RecoveryRequired"}:
                     unknown_active = True
         ready = bool(compatible and not unknown_active)
-        safe_capabilities = {"capacity": {"max_sessions": capacity["max_sessions"]}} if compatible else {}
+        terminal_agents = capabilities.get('terminal_agents', {})
+        if not isinstance(terminal_agents, dict):
+            terminal_agents = {}
+        terminal_agents = {key: value for key, value in terminal_agents.items()
+                           if key in {'codex', 'claude', 'opencode'} and isinstance(value, str) and len(value) <= 64}
+        safe_capabilities = {"capacity": {"max_sessions": capacity["max_sessions"]},
+                             'terminal_agents': terminal_agents} if compatible else {}
         db.execute("UPDATE workers SET ready=%s,capabilities=%s,observed_at=clock_timestamp() WHERE id=%s",
                    (ready, Jsonb(safe_capabilities), worker_id))
         if not ready:
@@ -132,7 +138,7 @@ def reconcile(db, settings, factory):
     storages = storage_observation(db, settings, factory)
     workers = worker_observation(db, settings, factory)
     sessions = db.execute("""SELECT s.*,p.storage_id FROM sessions s JOIN projects p ON p.id=s.project_id
-        WHERE s.status IN ('Running','RecoveryRequired') AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.session_id=s.id
+        WHERE s.status IN ('Running','Exited','RecoveryRequired') AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.session_id=s.id
         AND o.status IN ('Queued','Running')) ORDER BY s.id""").fetchall()
     for session in sessions:
         session_id = session["id"]
@@ -165,10 +171,14 @@ def reconcile(db, settings, factory):
                 finding(db, "session", session_id, "ObservationUnavailable")
             continue
         if (grant.get("epoch") != session["epoch"] or grant.get("grant_id") != session["grant_id"]
-                or status.get("state") != "Running" or status.get("epoch") != session["epoch"]
+                or status.get("state") not in ({"Running", "Exited"} if session["harness_version"] == "terminal-v1" else {"Running"})
+                or status.get("epoch") != session["epoch"]
                 or status.get("grant_id") != session["grant_id"] or status.get("session_id") != str(session_id)):
             recover_session(db, session, "BindingUnconfirmed")
             continue
+        if session['harness_version'] == 'terminal-v1' and status.get('state') == 'Exited':
+            db.execute("UPDATE sessions SET status='Exited',writers_stopped=true WHERE id=%s AND revision=%s",
+                       (session_id, session['revision']))
         db.execute("UPDATE sessions SET observed_at=clock_timestamp() WHERE id=%s AND revision=%s",
                    (session_id, session["revision"]))
         db.execute("DELETE FROM diagnostics WHERE kind='session' AND resource=%s", (str(session_id),))

@@ -70,8 +70,15 @@ def launch(execution, restore):
     else:
         require(session["grant_id"] == grant["grant_id"] and session["epoch"] == grant["epoch"])
     grant_available(execution, grant)
-    prepared = execution.rpc("prepare", "node", "session.prepare",
-                             {"grant": grant, "restore": restore, "native_session_id": session["native_id"]},
+    terminal = session['harness_version'] == 'terminal-v1'
+    prepare_data = {"grant": grant, "restore": restore, "native_session_id": session["native_id"]}
+    if terminal:
+        prepare_data['terminal_agent'] = session['agent_type']
+        phase = execution.rpc('terminal_phase', 'storage', 'grant.phase',
+                              {'grant_id': session['grant_id'] or grant['grant_id'], 'phase': 'agent'},
+                              deadline=grant['expires_at'])
+        require(phase.get('phase') == 'agent')
+    prepared = execution.rpc("prepare", "node", "session.prepare", prepare_data,
                              deadline=grant["expires_at"])
     require(prepared.get("state") == "Prepared" and prepared.get("generation") == grant["generation"])
     if not execution.acked("start"):
@@ -82,7 +89,8 @@ def launch(execution, restore):
     grant_available(execution, grant)
     require(execution.observe().get("state") == "Running" and time.time() < grant["expires_at"], "NodeNotRunning")
     with execution.db.transaction():
-        execution.change_session("status='Running', phase='browser', reason=NULL, observed_at=clock_timestamp()")
+        execution.change_session("status='Running', phase=%s, reason=NULL, observed_at=clock_timestamp()",
+                                 "agent" if terminal else "browser")
         execution.done({"session_id": str(session["id"]), "epoch": grant["epoch"], "restored": restore})
 
 
@@ -162,12 +170,12 @@ def save(execution):
 
 def renew(execution):
     session = execution.session
-    if session["status"] not in {"Running", "Saving"} or session["checkpoint_confirmed"]:
+    if session["status"] not in {"Running", "Saving", "Stopping", "Exited"} or session["checkpoint_confirmed"]:
         execution.done({"renewed": False})
         return
     deadline = session["deadline"]
     require(deadline and time.time() < deadline, "LeaseExpired")
-    require(execution.observe().get("state") in {"Running", "Quiesced"}, "NodeLeaseUnconfirmed")
+    require(execution.observe().get("state") in {"Running", "Quiesced", "Exited"}, "NodeLeaseUnconfirmed")
     storage = execution.rpc("storage_renew", "storage", "grant.renew", {
         "grant_id": session["grant_id"], "session_id": str(session["id"]),
         "epoch": session["epoch"], "ttl_seconds": execution.settings.timing.ttl,
@@ -177,7 +185,7 @@ def renew(execution):
     node = execution.rpc("node_renew", "node", "session.lease_update", {}, deadline=deadline)
     require(node.get("expires_at") == expires and node.get("epoch") == session["epoch"]
             and node.get("grant_id") == session["grant_id"] and time.time() < deadline, "NodeLeaseUnconfirmed")
-    require(execution.observe().get("state") in {"Running", "Quiesced"} and time.time() < deadline,
+    require(execution.observe().get("state") in {"Running", "Quiesced", "Exited"} and time.time() < deadline,
             "NodeLeaseUnconfirmed")
     with execution.db.transaction():
         execution.change_session("deadline=%s, observed_at=clock_timestamp()", expires)
@@ -191,7 +199,27 @@ def dispatch(execution, kind):
         turn(execution)
     elif kind == "session.save":
         save(execution)
+    elif kind == "session.stop":
+        stop_terminal(execution)
     elif kind == "session.renew":
         renew(execution)
     else:
         raise Recovery("UnsupportedOperation", known=True)
+
+
+def stop_terminal(execution):
+    session = execution.session
+    require(session['harness_version'] == 'terminal-v1' and session['status'] == 'Stopping', 'InvalidSessionState')
+    stopped = execution.rpc('terminal_stop', 'node', 'session.terminal_stop', {})
+    require(stopped.get('state') == 'Stopped' and stopped.get('writers_stopped') is True
+            and stopped.get('session_id') == str(session['id']) and stopped.get('epoch') == session['epoch']
+            and stopped.get('grant_id') == session['grant_id'])
+    fenced = execution.rpc('revoke', 'storage', 'grant.revoke', {'grant_id': session['grant_id']})
+    require(fenced.get('fenced') is True)
+    with execution.db.transaction():
+        execution.change_session("status='Stopped',writers_stopped=true,fenced=true,deadline=NULL,grant_secret=NULL,"
+                                 "stopped_at=clock_timestamp(),reason=NULL")
+        execution.db.execute('DELETE FROM directory_locks WHERE session_id=%s', (session['id'],))
+        execution.db.execute('DELETE FROM reservations WHERE session_id=%s', (session['id'],))
+        execution.done({'session_id': str(session['id']), 'stopped': True, 'fenced': True,
+                        'native_state_retained_on_node': True})

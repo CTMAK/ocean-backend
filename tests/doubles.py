@@ -23,6 +23,7 @@ class Services:
         self.generation = {}
         self.containers = []
         self.turns = 0
+        self.terminal_buffers = {}
 
     def factory(self, settings, row, service):
         owner = self
@@ -102,9 +103,15 @@ class Services:
                     "sessions": list(self.sessions.values()), "capabilities": {"engine": "docker", "lease_update": True,
                     "storage_protocol": "ocean-zfs-rpc-v1", "storage_identity": "ocean-node-test",
                     "storage_endpoint": "https://storage.example:8443", "capacity": {"max_sessions": 1},
+                    "terminal_agents": {"codex": "0.169.0", "claude": "2.1.325", "opencode": "1.19.5"},
                     "harnesses": [{"agent": "ocean-test", "version": "test-v1"}]}}
         identifier, step = envelope["session_id"], envelope["operation_id"]
         old = self.sessions.get(identifier)
+        if method == 'terminal.read':
+            content = self.terminal_buffers.setdefault(identifier, b'fixture prompt')
+            offset = envelope['data']['offset']
+            return {'output': base64.b64encode(content[offset:]).decode(), 'start_offset': offset,
+                    'next_offset': len(content), 'truncated': False, 'alive': True}
         if method == "session.status":
             if not old or old["epoch"] != envelope["epoch"] or old["grant_id"] != envelope["grant_id"]:
                 raise Rejected("SessionNotFound")
@@ -128,6 +135,12 @@ class Services:
         elif method == "session.turn":
             assert self.grants[old["grant_id"]]["phase"] == "agent"
             self.turns += 1
+        elif method == 'terminal.input':
+            self.terminal_buffers[identifier] = self.terminal_buffers.get(identifier, b'fixture prompt') + base64.b64decode(data['content'])
+        elif method == 'terminal.resize':
+            pass
+        elif method == 'session.terminal_stop':
+            old.update(state='Stopped', writers_stopped=True)
         elif method == "session.quiesce":
             old.update(state="Quiesced", writers_stopped=True)
         elif method == "session.checkpoint":
@@ -149,5 +162,9 @@ class Services:
         response = dict(old)
         if method == "session.turn":
             response.update(turn_id=step, workspace_durable=True)
+        if method == 'terminal.input':
+            response['accepted'] = True
+        if method == 'terminal.resize':
+            response['resized'] = True
         self.node_operations[step] = (deepcopy(envelope), response)
         return response

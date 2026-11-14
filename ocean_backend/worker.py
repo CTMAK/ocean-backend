@@ -270,13 +270,18 @@ class Execution:
 
 def schedule_renewal(db, settings):
     due = db.execute("""SELECT s.id,s.project_id,p.owner_id FROM sessions s JOIN projects p ON p.id=s.project_id
-        WHERE s.status IN ('Running','Saving') AND s.deadline <= %s AND NOT EXISTS (
+        WHERE s.status IN ('Running','Saving','Exited') AND s.deadline <= %s AND NOT EXISTS (
             SELECT 1 FROM operations o WHERE o.session_id=s.id AND o.kind='session.renew'
             AND o.status IN ('Queued','Running')) AND NOT s.checkpoint_confirmed ORDER BY s.deadline""",
         (time.time() + settings.timing.renew_before,)).fetchall()
     for session in due:
         with db.transaction():
             db.execute("SELECT id FROM projects WHERE id=%s FOR UPDATE", (session["project_id"],))
+            current = db.execute("SELECT status,checkpoint_confirmed FROM sessions WHERE id=%s", (session['id'],)).fetchone()
+            if (not current or current['status'] not in {'Running', 'Saving', 'Exited'}
+                    or current['checkpoint_confirmed'] or db.execute("""SELECT 1 FROM operations WHERE session_id=%s
+                    AND kind='session.renew' AND status IN ('Queued','Running')""", (session['id'],)).fetchone()):
+                continue
             insert_operation(db, settings.secrets, session["owner_id"], "renewal", str(uuid4()), "session.renew", {},
                              project=session["project_id"], session=session["id"])
 
