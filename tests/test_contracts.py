@@ -6,37 +6,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from uuid import uuid4
 
-import jwt
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from ocean_backend.auth import Clerk
 from ocean_backend.core import Problem, Secrets
 from ocean_backend.rpc import Client, Rejected, node_envelope, storage_envelope
-
-
-def test_clerk_claims_and_signature(monkeypatch):
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    verifier = Clerk(SimpleNamespace(issuer="https://clerk.example", origins=("https://app.example",),
-                                     audience="ocean"))
-    monkeypatch.setattr(verifier.keys, "get_signing_key", lambda kid: SimpleNamespace(key=key.public_key()))
-    now = int(datetime.now(UTC).timestamp())
-    claims = {"sub": "user_fixture", "sid": "sess_fixture", "iss": "https://clerk.example",
-              "aud": "ocean", "azp": "https://app.example", "exp": now + 120, "iat": now, "nbf": now}
-
-    def sign(claims, signing_key=key):
-        return jwt.encode(claims, signing_key, algorithm="RS256", headers={"kid": "fixture"})
-
-    assert verifier.subject(sign(claims)) == "user_fixture"
-    for override in ({"exp": now - 1}, {"nbf": now + 60}, {"azp": "https://other.example"},
-                     {"aud": "convex"}, {"iss": "https://other.example"}, {"sts": "pending"}):
-        with pytest.raises(Problem, match="Unauthenticated"):
-            verifier.subject(sign({**claims, **override}))
-    with pytest.raises(Problem, match="Unauthenticated"):
-        verifier.subject(sign(claims, rsa.generate_private_key(public_exponent=65537, key_size=2048)))
 
 
 def test_encrypted_envelopes_are_bound_to_record():

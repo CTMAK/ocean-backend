@@ -40,7 +40,7 @@ class CrashServices(Services):
 def main():
     identifier, point, state_path, method = sys.argv[1:]
     dsn = os.environ["OCEAN_TEST_CHILD_DSN"]
-    settings = Settings(dsn, Secrets(b"x" * 32), "https://clerk.example", (), None, {}, {}, Timing())
+    settings = Settings(dsn, Secrets(b"x" * 32), (), {}, {}, Timing())
     with connect(dsn) as db:
         row = db.execute("SELECT * FROM operations WHERE id=%s", (identifier,)).fetchone()
         Execution(db, settings, row, CrashServices(point, Path(state_path), method).factory).process()

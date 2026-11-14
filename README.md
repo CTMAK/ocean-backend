@@ -6,9 +6,10 @@ ZFS и сессиями `ocean-test/test-v1` на Ocean Node Agent. Для пр�
 
 ## Запуск
 
-Нужны Python 3.15.2, PostgreSQL 18.6, доступ к Clerk и два комплекта mTLS.
+Нужны Python 3.15.2, PostgreSQL 18.6+ и два комплекта mTLS.
+Пользователи, хеши паролей и сессии входа хранятся в PostgreSQL.
 Скопируйте [пример конфигурации](examples/config.json) в закрытый каталог и
-укажите фактические issuer, разрешённые origins и ссылки на сертификаты.
+укажите разрешённые `auth.origins`, срок сессии `auth.session_ttl` и ссылки на сертификаты.
 Передайте через окружение процесса:
 
 - `OCEAN_CONFIG` — путь к JSON конфигурации.
@@ -22,7 +23,7 @@ source .venv/bin/activate
 python -m pip install -e '.[test]'
 alembic upgrade head
 python -m ocean_backend.cli registry examples/registry.json
-python -m ocean_backend.cli admin user_REPLACE_WITH_CLERK_SUBJECT
+python -m ocean_backend.cli user-create admin --admin
 ```
 
 Запустите два процесса под одной конфигурацией:
@@ -33,9 +34,11 @@ uvicorn ocean_backend.api:create_app --factory --host 127.0.0.1 --port 8080 --no
 ```
 
 HTTP слушает loopback. Для доступа с другой машины используйте доверенный HTTPS
-прокси. Передавайте Clerk session JWT в `Authorization: Bearer …`. Параметр
-`clerk.audience` нужен, если токены выпускаются с заданной для Backend аудиторией.
-Для каждого изменения передавайте `Idempotency-Key`. После `202 Accepted`
+прокси. Выполните `POST /api/v1/auth/login` с JSON `username` и `password`,
+затем передавайте полученный `access_token` в `Authorization: Bearer …`.
+`GET /api/v1/auth/me` возвращает текущего пользователя,
+`POST /api/v1/auth/logout` отзывает текущий токен.
+Для изменений проектов, файлов и сессий передавайте `Idempotency-Key`. После `202 Accepted`
 опрашивайте URL из заголовка `Location`. Для файлов используйте Base64 и
 `expected_revision` в запросе записи. `null` разрешает создать новый файл.
 
@@ -45,3 +48,30 @@ HTTP слушает loopback. Для доступа с другой машины
 - [Механизмы, структура и эксплуатация](docs/operations.md)
 - [OpenAPI](docs/openapi.json)
 - [Отчёт о проверках](docs/test-report.md)
+
+## Локальные пользователи и переход с Clerk
+
+Публичная регистрация отсутствует. Администратор создаёт пользователя через
+`python -m ocean_backend.cli user-create USERNAME`; пароль вводится дважды
+без отображения. Логин содержит 3–128 ASCII символов из `a-z`, цифр и `_.@+-`,
+нормализуется в нижний регистр. Пароль содержит не менее 12 символов,
+не более 1024 байтов UTF-8. Пароли хешируются scrypt (N=2¹⁷, r=8, p=1) с
+индивидуальной случайной солью. Токены содержат 256 случайных битов;
+БД хранит только SHA-256 токенов. Сессии по умолчанию действуют 12 часов.
+
+- `python -m ocean_backend.cli password USERNAME` меняет пароль и отзывает все токены пользователя.
+- `python -m ocean_backend.cli admin USERNAME` назначает администратора.
+- `python -m ocean_backend.cli user-create USERNAME --existing-user UUID` привязывает
+  локальный вход к существующему владельцу и сохраняет его проекты и операции.
+
+Миграция `0002` добавляет таблицы без изменения UUID пользователей. Старые поля
+`issuer` и `subject` сохраняются как история identity, но больше не участвуют
+во входе. В конфигурации замените `clerk` на `auth` из примера. Старые JWT Clerk
+после переключения не принимаются. Сначала подготовьте локальные учётные записи
+существующих владельцев; пароли Clerk не импортируются.
+
+Неудачные попытки входа ограничены в БД: 5 на логин и 30 на IP за 5 минут.
+Успешный вход не сбрасывает счётчик IP. Разрешённые browser origins используются
+для CORS; авторизация требует Bearer независимо от Origin. Токены не обновляются
+автоматически: после истечения нужен новый вход. Восстановление пароля выполняет
+администратор через CLI; email-верификация, MFA и вход через соцсети не реализованы.

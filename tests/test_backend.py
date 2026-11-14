@@ -21,21 +21,21 @@ from sqlalchemy.pool import NullPool
 from ocean_backend import api
 from ocean_backend.commands import configure_registry
 from ocean_backend.config import Settings, Timing
-from ocean_backend.core import AUTHORITY_LOCK, Problem, Secrets, connect, overlaps, path_parts
+from ocean_backend.core import AUTHORITY_LOCK, Problem, Secrets, connect, identity, overlaps, path_parts
 from ocean_backend.reconciliation import reconcile
 from ocean_backend.worker import Execution, heartbeat, run, schedule_renewal
 from tests.crash_child import EXTERNAL_FIELDS
 from tests.doubles import Services
 
-ISSUER = "https://clerk.example"
+ISSUER = "test"
 API = "/api/v1"
 
 
 class Verifier:
-    def subject(self, token):
+    def authenticate(self, db, token):
         if token not in {"user_owner", "user_other"}:
             raise Problem("Unauthenticated", 401)
-        return token
+        return {**identity(db, ISSUER, token), "username": token}
 
 
 @pytest.fixture
@@ -57,7 +57,7 @@ def lab(monkeypatch):
             config.attributes["connection"] = connection
             command.upgrade(config, "head")
         with connect(dsn) as db:
-            settings = Settings(dsn, Secrets(b"x" * 32), ISSUER, ("https://app.example",), None,
+            settings = Settings(dsn, Secrets(b"x" * 32), ("https://app.example",),
                 {"storage": {"cert": "storage.crt"}, "node": {"cert": "node.crt"}},
                 {"test": {"live": 2**20, "state": 2**20, "total": 2**21}}, Timing())
             configure_registry(db, settings, {"storages": [{"id": "storage", "endpoint": "https://storage.example:8443",

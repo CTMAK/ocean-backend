@@ -46,19 +46,27 @@ class Timing:
 class Settings:
     dsn: str
     secrets: Secrets
-    issuer: str
     origins: tuple[str, ...]
-    audience: str | None
     tls: dict
     quotas: dict
     timing: Timing
+    session_ttl: int = 43200
 
     @classmethod
     def load(cls):
         raw = json.loads(Path(os.environ["OCEAN_CONFIG"]).read_text(encoding="utf-8"))
-        origins = tuple(raw["clerk"]["origins"])
+        origins = tuple(raw["auth"]["origins"])
         if not origins:
-            raise ValueError("At least one authorized Clerk origin is required")
+            raise ValueError("At least one authorized origin is required")
+        for origin in origins:
+            parsed = urlsplit(origin)
+            if (parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username
+                    or parsed.password or parsed.path or parsed.query or parsed.fragment
+                    or (parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1"})):
+                raise ValueError("Invalid browser origin")
+        ttl = raw["auth"].get("session_ttl", 43200)
+        if type(ttl) is not int or not 300 <= ttl <= 86400:
+            raise ValueError("Invalid authentication session TTL")
         quotas = raw["quotas"]
         for quota in quotas.values():
             if (quota.keys() != {"live", "total", "state"}
@@ -67,5 +75,4 @@ class Settings:
                 raise ValueError("Invalid Storage quota policy")
         return cls(os.environ["OCEAN_DATABASE_URL"],
                    Secrets(Path(os.environ["OCEAN_SECRET_KEY_FILE"]).read_bytes()),
-                   endpoint(raw["clerk"]["issuer"]), origins, raw["clerk"].get("audience"),
-                   raw["tls"], quotas, Timing(**raw.get("timing", {})))
+                   origins, raw["tls"], quotas, Timing(**raw.get("timing", {})), ttl)

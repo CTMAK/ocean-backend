@@ -8,14 +8,15 @@ import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .auth import Clerk
+from .auth import authenticate, login, logout
 from .commands import authority_ready, owned_project, owned_session, submit
 from .config import Settings
-from .core import Problem, connect, identity, path_parts
+from .core import Problem, connect, path_parts
 from .rpc import Rejected, Uncertain, client, storage_envelope
 
 MAX_FILE = 16 * 1024 * 1024
@@ -36,6 +37,23 @@ Limit = Annotated[int, Query(ge=1, le=100)]
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Login(Input):
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=1024, repr=False)
+
+
+class Token(BaseModel):
+    access_token: str
+    token_type: str
+    expires_in: int
+
+
+class Account(BaseModel):
+    id: UUID
+    username: str
+    admin: bool
 
 
 class NewProject(Input):
@@ -148,10 +166,13 @@ def page(rows, limit):
 
 def create_app(settings=None, verifier=None):
     settings = settings or Settings.load()
-    verifier = verifier or Clerk(settings)
     app = FastAPI(title="Ocean Backend", version="0.1.0", responses={
-        status: {"model": Error} for status in (401, 403, 404, 409, 413, 422, 502, 503)
+        status: {"model": Error} for status in (401, 403, 404, 409, 413, 422, 429, 502, 503)
     })
+    app.add_middleware(CORSMiddleware, allow_origins=list(settings.origins),
+                       allow_methods=["GET", "POST", "PUT", "DELETE"],
+                       allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
+                       expose_headers=["Location", "X-Trace-Id"])
     bearer = HTTPBearer(auto_error=False)
     prefix = "/api/v1"
 
@@ -206,9 +227,8 @@ def create_app(settings=None, verifier=None):
 
     def actor(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
               db=Depends(database)):
-        subject = verifier.subject(credentials.credentials if credentials else None)
-        with db.transaction():
-            return identity(db, settings.issuer, subject)
+        token = credentials.credentials if credentials else None
+        return verifier.authenticate(db, token) if verifier else authenticate(db, token)
 
     def accept(request, response, db, user, key, kind, data, **resource):
         op = submit(db, settings, user["id"], key, kind, data, trace=request.state.trace_id, **resource)
@@ -220,6 +240,21 @@ def create_app(settings=None, verifier=None):
         observed = row["observed_at"]
         return {**row, "observation_fresh": observed is not None and
                 0 <= (datetime.now(UTC) - observed).total_seconds() <= settings.timing.observation_max_age}
+
+    @app.post(prefix + "/auth/login", response_model=Token)
+    def sign_in(body: Login, request: Request, db=Depends(database)):
+        return login(db, body.username, body.password,
+                     request.client.host if request.client else "unknown", settings.session_ttl)
+
+    @app.get(prefix + "/auth/me", response_model=Account)
+    def me(user=Depends(actor)):
+        return user
+
+    @app.post(prefix + "/auth/logout", status_code=204)
+    def sign_out(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+                 user=Depends(actor), db=Depends(database)):
+        logout(db, credentials.credentials)
+        return Response(status_code=204)
 
     @app.get("/live")
     def live():

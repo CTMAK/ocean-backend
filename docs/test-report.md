@@ -24,7 +24,7 @@ python -m pytest -q
 
 | ID | Проверка |
 |---|---|
-| A01 | `test_ownership_idempotency_and_cas` и `test_clerk_claims_and_signature` |
+| A01 | `test_ownership_idempotency_and_cas`, `test_login_logout_and_expiry` и `test_local_login_preserves_existing_owner_and_admin` |
 | A02 | `test_real_postgres_contention[True]` и `test_path_and_timing` |
 | A03 | `test_real_postgres_contention[False]` |
 | A04 | `test_ownership_idempotency_and_cas` |
@@ -45,8 +45,8 @@ python -m pytest -q
 
 1. Подготовьте экземпляр Backend по [README](../README.md) на доверенном
    хосте. Используйте выделенную БД и отдельные fixtures. Проверка начинается
-   с успешных `/live` и `/ready`. Для smoke передайте короткоживущий тестовый
-   Clerk Bearer в `OCEAN_TEST_BEARER` и сразу запустите команду ниже.
+   с успешных `/live` и `/ready`. Для smoke получите токен через
+   `POST /api/v1/auth/login`, передайте его в `OCEAN_TEST_BEARER` и запустите команду ниже.
 
    ```bash
    python -m tests.smoke_vm --url http://127.0.0.1:8080 --quota test
@@ -93,9 +93,57 @@ python -m pytest -q
 изолированный управляемый транспорт стенда. `ignore_ack` и `after_effect`
 моделируют потерю результата на уровне приложения и не дают такого результата.
 
-## Фактический результат VM
+## Результат VM на 11.11.2026
 
 Из текущей среды TCP-подключение к Storage `192.168.1.90:8443`, Node
 `192.168.1.92:9443` и SSH обеих VM не установилось. Стендовые проверки Backend
 и реальный обрыв TCP ACK остаются невыполненными. Отчёты Storage и Node
 от 05.11.2026 использованы при сверке контрактов.
+
+## Локальная авторизация: проверка 14.11.2026
+
+На VM `Ocean-backend` (`192.168.1.93`) новая версия проверена отдельно от
+работающих служб в `/tmp/ocean-backend-local-auth-review`. Python 3.15.2,
+PostgreSQL 18.7, отдельная БД `ocean_backend_test`. Команда:
+
+```bash
+OCEAN_TEST_DSN="dbname=ocean_backend_test user=ocean-backend host=/var/run/postgresql" \
+  /opt/ocean-backend/venv/bin/python -m pytest -q -p no:cacheprovider
+```
+
+Результат: **27 passed in 20.72s**. Прежний тест Clerk заменён проверками
+реального HTTP login/logout, expiry, password reset с отзывом всех токенов,
+устойчивого throttle, нормализации логинов, индивидуальных солей,
+привязки к прежнему UUID, ownership, роли администратора и CORS.
+HTTP приложения и PostgreSQL реальны; внешние Storage/Node в этом прогоне
+моделируются fixtures. OpenAPI перегенерирована из приложения: 19 путей.
+
+Перед переключением сервиса сохранены custom-format дамп БД, конфигурация и
+архив приложения в `/var/backups/ocean-backend/local-auth-20261114T130036Z`.
+Прежний код сохранён в `/opt/ocean-backend/app-before-local-auth-20261114T130036Z`.
+Миграция 0002 применена, блок конфигурации Clerk заменён на auth. Backend API
+и worker перезапущены; `/ready` подтвердил database/orchestration/dependencies.
+UUID прежнего владельца сохранён и связан с локальным логином. Учётные данные
+хранятся только в закрытом файле вне проекта; в отчёт и Git не включены.
+
+### Авторизованный API и реальный lifecycle
+
+После переключения выполнен вход трёх локальных пользователей через
+`POST /api/v1/auth/login` на работающем HTTP API `127.0.0.1:8080`.
+`tests.smoke_vm.smoke` успешно выполнил создание проекта, mkdir, write/read,
+launch → turn → save → resume → turn → save через реальные Storage
+`192.168.1.90:8443` и Node Docker `192.168.1.92:9443`.
+Проверены смена epoch, новое поколение checkpoint, cleanup и fencing.
+
+Дополнительно успешны list/get проектов, list/stat файлов, rename/remove,
+list/get сессий и operation polling. Прежний владелец сохранил UUID и доступ к
+старому проекту, чужой проект получил 404. Обычные пользователи получили 403
+на admin diagnostics, администратор — 200. Logout вернул 204, повторная
+проверка пользователя тем же токеном — 401. Все выданные этим прогоном токены
+отозваны. Fixture-проект не удалялся:
+`9919f209-559c-428a-8ce4-433be78d98ef`, сессия
+`a4c2e34a-b982-4bc9-8b76-405e3b585dd3` завершена после второго save.
+
+Этот прогон подтверждает реальный базовый lifecycle и авторизованный API.
+Сценарии с обрывом TCP ACK, авариями VM и живым renewal не повторялись;
+соответствующие старые ограничения отчёта сохраняются.
