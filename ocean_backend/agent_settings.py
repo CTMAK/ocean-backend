@@ -57,6 +57,39 @@ def lock(db, owner, agent):
     db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', (f'agent-settings/{owner}/{agent}',))
 
 
+def claude_account(db, settings, owner):
+    """A completed native OAuth login selects subscription auth for future sessions."""
+    with db.transaction():
+        lock(db,owner,'claude')
+        previous=read(settings,owner,'claude')
+        config=json.loads(previous['content'])
+        env=config.get('env',{})
+        if isinstance(env,dict):
+            for key in list(env):
+                if key.startswith('ANTHROPIC_') or key.startswith('CLAUDE_CODE_USE_'):
+                    env.pop(key)
+        config.pop('model',None)
+        if config!=json.loads(previous['content']):
+            save(db,settings,owner,'claude',json.dumps(config,ensure_ascii=False,indent=2)+'\n',previous['revision'])
+
+
+def opencode_account(db, settings, owner, model):
+    if not isinstance(model,str) or not model.startswith('openai/') or len(model)>512 or any(ord(c)<32 for c in model):
+        return
+    with db.transaction():
+        lock(db,owner,'opencode')
+        previous=read(settings,owner,'opencode')
+        config=json.loads(previous['content'])
+        config['model']=model
+        providers=config.get('provider',{})
+        provider=providers.get('openai',{}) if isinstance(providers,dict) else {}
+        options=provider.get('options',{}) if isinstance(provider,dict) else {}
+        if isinstance(options,dict):
+            options.pop('apiKey',None)
+            options.pop('baseURL',None)
+        save(db,settings,owner,'opencode',json.dumps(config,ensure_ascii=False,indent=2)+'\n',previous['revision'])
+
+
 def save(db, settings, owner, agent, content, expected_revision):
     validate(agent, content)
     path = location(settings, owner, agent)

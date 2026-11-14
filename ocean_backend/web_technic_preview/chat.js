@@ -127,13 +127,13 @@ const Chat={
  },
  showConnect(agent){
   this.setupAgent=agent;$('connect-title').textContent='Подключить '+agentNames[agent];
-  $('connect-description').textContent=agent==='codex'?'Войдите через ChatGPT: откроется ссылка и код подтверждения. Вход сохранится для следующих сессий.':'Укажите подключение к модели. Настройки сохранятся для следующих сессий.';
-  $('connect-method-label').hidden=agent==='claude';$('connect-method').value=agent==='codex'?'device':'api';
-  $('connect-api-fields').hidden=agent==='codex';$('connect-model').value='';$('connect-url').value='';$('connect-key').value='';
+  $('connect-description').textContent=agent==='claude'?'Войдите в аккаунт Claude в браузере и вставьте полученный код сюда. Вход сохранится для следующих сессий.':'Войдите через ChatGPT по ссылке и коду подтверждения. Вход сохранится для следующих сессий.';
+  $('connect-method-label').hidden=false;$('connect-method').value='device';$('connect-method').options[0].textContent=agent==='claude'?'Войти через аккаунт Claude':'Войти через ChatGPT';
+  $('connect-api-fields').hidden=true;$('connect-model').value='';$('connect-url').value='';$('connect-key').value='';
   $('connect-url').placeholder=agent==='claude'?'https://api.anthropic.com':'https://api.example.com/v1';
   $('connect-model').placeholder=agent==='opencode'?'ID модели, например Qwen3.5-9B':'ID модели';
-  $('connect-submit').textContent=agent==='codex'?'Войти через ChatGPT':'Сохранить и открыть чат';$('connect-submit').disabled=false;
-  $('connect-device').hidden=true;$('connect-status').textContent='';
+  $('connect-submit').textContent=agent==='claude'?'Войти через аккаунт Claude':'Войти через ChatGPT';$('connect-submit').disabled=false;
+  $('connect-device').hidden=true;$('connect-code-form').hidden=true;$('connect-auth-code').value='';$('connect-code-submit').disabled=false;$('connect-status').textContent='';
   if(!$('connect-agent').open)$('connect-agent').showModal();
  },
  disconnect(){this.generation++;clearTimeout(this.timer);clearInterval(this.ping);if(this.ws){this.ws.onclose=null;this.ws.close();this.ws=null;}},
@@ -150,7 +150,7 @@ const Chat={
   $('terminal-panel').hidden=true;$('chat-panel').hidden=false;
   if(reset)this.clear();
   $('chat-title').textContent=session.title;$('chat-agent').textContent=agentNames[session.agent_type];$('chat-state').textContent=session.status==='Running'?'Подключаемся…':'История сессии';
-  $('chat-config').hidden=false;$('chat-end').hidden=session.status!=='Running';$('chat-account').hidden=session.agent_type==='claude'||session.status!=='Running';
+  $('chat-config').hidden=false;$('chat-end').hidden=session.status!=='Running';$('chat-account').hidden=session.status!=='Running';
   $('stop').disabled=!['Running','Exited','RecoveryRequired'].includes(session.status);
   sessionStorage.setItem(this.memoryKey(),session.id);
   for(const button of document.querySelectorAll('.agent-launch'))button.setAttribute('aria-pressed',String(button.dataset.agent===session.agent_type));
@@ -171,7 +171,7 @@ const Chat={
   this.updateButtons();this.loadHistory().catch(e=>message(e.message));
  },
  updateButtons(){
-  const live=this.session?.harness_version==='chat-v1'&&this.session.status==='Running'&&this.ready&&this.nativeAlive;
+  const live=this.session?.harness_version==='chat-v1'&&this.session.status==='Running'&&this.ready&&this.nativeAlive&&!this.authPending;
   $('chat-input').disabled=!live;$('chat-send').disabled=!live||this.busy||this.sending;$('chat-attach').disabled=!live||this.busy;
   $('chat-cancel').hidden=!this.busy||!live;$('chat-end').hidden=!['Running','Exited','RecoveryRequired'].includes(this.session?.status);
   $('chat-model').disabled=!live||!this.modelsReady;
@@ -240,13 +240,16 @@ const Chat={
   this.updateButtons();if(atBottom)feed.scrollTop=feed.scrollHeight;
  },
  auth(data){
-  if(data.logged_in){$('chat-error').hidden=true;this.connections.set(this.session.agent_type,{connected:true,configured:true});$('chat-account').textContent='Аккаунт подключён';
-   if(this.authRequested&&$('connect-agent').open&&this.setupAgent===this.session.agent_type){$('connect-status').textContent='Вход выполнен';setTimeout(()=>{$('connect-agent').close();$('chat-input').focus();},500);}
+  if(data.pending!==undefined){this.authPending=!!data.pending;this.updateButtons();}
+  if(data.logged_in){
+   this.authPending=false;$('chat-error').hidden=true;this.connections.set(this.session.agent_type,{connected:true,configured:true});$('chat-account').textContent='Аккаунт подключён';
+   if(this.authRequested&&$('connect-agent').open&&this.setupAgent===this.session.agent_type){this.authRequested=false;$('connect-status').textContent='Вход выполнен';$('connect-auth-code').value='';setTimeout(()=>{$('connect-agent').close();$('chat-input').focus();},500);}
   }else if(data.url&&this.authRequested&&$('connect-agent').open){
    let url;try{url=new URL(data.url);}catch{return;}if(url.protocol!=='https:')return;
    $('connect-device').hidden=false;$('connect-link').href=url.href;$('connect-link').textContent=url.host+url.pathname;$('connect-code').textContent=data.user_code||'';$('connect-status').textContent='Ожидаем завершения входа…';
-   if(!$('connect-agent').open){this.showConnect(this.session.agent_type);$('connect-device').hidden=false;$('connect-link').href=url.href;$('connect-link').textContent=url.host+url.pathname;$('connect-code').textContent=data.user_code||'';}
-  }else if(data.error){$('connect-status').textContent=data.error;$('connect-submit').disabled=false;}
+   $('connect-instructions').textContent=data.requires_code?'Откройте страницу входа. После подтверждения скопируйте код в поле ниже.':'Откройте страницу входа и введите код:';
+   $('connect-code-form').hidden=!data.requires_code;
+  }else if(data.error){this.authPending=false;this.authRequested=false;$('connect-status').textContent=data.error;$('connect-submit').disabled=false;$('connect-code-submit').disabled=false;}
  },
  question(event){
   const id=event.data.request_id;if(!id||this.questionCards.has(id))return;
@@ -328,9 +331,10 @@ const Chat={
  async setup(event){
   event.preventDefault();const agent=this.setupAgent;$('connect-submit').disabled=true;$('connect-status').textContent='Подключаем…';
   try{
-   if(agent!=='claude'&&$('connect-method').value==='device'){
+   if($('connect-method').value==='device'){
     if(!this.session||this.session.agent_type!==agent||this.session.scope!==this.directory||this.session.status!=='Running')await this.launch(agent);
-    this.authRequested=true;await this.control('auth_start');$('connect-status').textContent='Получаем код входа…';
+    if(this.busy)throw new Error('Дождитесь завершения ответа агента');
+    this.authRequested=true;this.authPending=true;this.updateButtons();await this.control('auth_start');$('connect-status').textContent='Получаем код входа…';
    }else{
     const model=$('connect-model').value.trim(),url=$('connect-url').value.trim(),key=$('connect-key').value;
     if(!key){throw new Error('Укажите API-ключ или откройте расширенные настройки');}
@@ -339,8 +343,8 @@ const Chat={
     await api('/agent-settings/'+agent,{method:'PUT',body:JSON.stringify({content,expected_revision:previous.revision})});
     $('connect-key').value='';$('connect-agent').close();await loadAgentSettings();await this.startAgent(agent,{force:true});
    }
-  }catch(error){$('connect-status').textContent=error.message;}
-  finally{$('connect-submit').disabled=false;}
+  }catch(error){this.authRequested=false;this.authPending=false;this.updateButtons();$('connect-status').textContent=error.message;}
+  finally{$('connect-submit').disabled=this.authRequested;}
  }
 };
 window.OceanChat=Chat;
@@ -356,8 +360,9 @@ $('chat-end').onclick=()=>$('stop').click();$('chat-config').onclick=()=>showAge
 $('chat-account').onclick=()=>Chat.showConnect(Chat.session.agent_type);
 $('chat-model').onchange=()=>{Chat.modelChoice=$('chat-model').value;if(Chat.session)sessionStorage.setItem('ocean-chat-model/'+Chat.session.id,Chat.modelChoice);};
 $('connect-form').onsubmit=e=>Chat.setup(e);$('connect-close').onclick=()=>$('connect-agent').close();
-$('connect-agent').addEventListener('close',()=>{Chat.authRequested=false;$('connect-key').value='';});
-$('connect-method').onchange=()=>{$('connect-api-fields').hidden=$('connect-method').value!=='api';$('connect-submit').textContent=$('connect-method').value==='api'?'Сохранить и открыть чат':'Войти через ChatGPT';};
+$('connect-agent').addEventListener('close',()=>{if(Chat.authRequested)Chat.control('auth_cancel').catch(()=>{});Chat.authRequested=false;Chat.authPending=false;Chat.updateButtons();$('connect-key').value='';$('connect-auth-code').value='';$('connect-link').removeAttribute('href');});
+$('connect-code-form').onsubmit=async event=>{event.preventDefault();const code=$('connect-auth-code').value.trim();if(!code)return;$('connect-code-submit').disabled=true;try{await Chat.control('auth_code',{code});$('connect-auth-code').value='';$('connect-status').textContent='Проверяем вход…';}catch(error){$('connect-status').textContent=error.message;$('connect-code-submit').disabled=false;}};
+$('connect-method').onchange=()=>{$('connect-api-fields').hidden=$('connect-method').value!=='api';$('connect-submit').textContent=$('connect-method').value==='api'?'Сохранить и открыть чат':Chat.setupAgent==='claude'?'Войти через аккаунт Claude':'Войти через ChatGPT';};
 $('connect-advanced').onclick=()=>{const agent=Chat.setupAgent;Chat.pendingAdvanced=agent;$('connect-agent').close();showAgentSettings(agent);};
 setInterval(()=>{
  Chat.renderDirectorySessions();

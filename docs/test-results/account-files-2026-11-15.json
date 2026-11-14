@@ -1,0 +1,37 @@
+{
+  "date": "2026-11-15",
+  "backend_postgresql_tests": {
+    "passed": 50
+  },
+  "node_unit_tests": {
+    "passed": 84
+  },
+  "browser_fixture": {
+    "file_and_directory_creation": true,
+    "overwrite_blocked": true,
+    "nonempty_directory_deletion": true,
+    "claude_code_form_and_secret_clear": true,
+    "opencode_account_default": true,
+    "directory_sessions_title": true,
+    "page_errors": []
+  },
+  "real_native_clis_deterministic_upstream": {
+    "agents": [
+      "codex",
+      "claude",
+      "opencode"
+    ],
+    "text": true,
+    "images": true,
+    "tools": true,
+    "models": true,
+    "cancel": true,
+    "provider_inference_performed": false
+  },
+  "real_claude_login_probe": {
+    "sdk_initialized": true,
+    "oauth_url_returned": true,
+    "cancel_preserves_sdk": true,
+    "account_callback_completed": false
+  }
+}

@@ -188,7 +188,7 @@ $('stop').onclick=async () => { if(!selected) return; const session=selected; $(
 $('reconnect').onclick=() => selected && connectTerminal(selected);
 $('escape').onclick=() => { sendInput('\x1b'); terminal?.focus(); };
 $('refresh').onclick=() => loadSessions().catch(e=>message(e.message));
-$('project').onchange=() => { detach(); selected=null; $('stop').disabled=true; $('reconnect').disabled=true; closeFile(); window.OceanChat?.projectChanged(); Promise.all([loadSessions(),loadFiles()]).catch(e=>message(e.message)); };
+$('project').onchange=() => { detach(); selected=null; fileDirectory=''; $('stop').disabled=true; $('reconnect').disabled=true; closeFile(); window.OceanChat?.projectChanged(); Promise.all([loadSessions(),loadFiles()]).catch(e=>message(e.message)); };
 $('logout').onclick=async () => { detach(); try {await api('/auth/logout',{method:'POST'});} catch {} token='';sessionStorage.removeItem('ocean-token');location.reload(); };
 window.addEventListener('pagehide', detach);
 function restoreLogin(){if(token)api('/auth/me').then(()=>{loggedIn();loadProjects().catch(error=>message(error.message));},()=>{sessionStorage.removeItem('ocean-token');token='';});}
@@ -196,6 +196,15 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 
 const agentNames = {codex:'Codex',claude:'Claude Code',opencode:'OpenCode'};
 let configRevision = null, configRequest = 0, loadedConfigAgent = null, fileRequest = 0, openFileState = null, previewURL = null;
+let fileDirectory = '', fileAction = null;
+function selectFileDirectory(path) {
+  fileDirectory=path;
+  window.OceanChat?.selectDirectory(path).catch(e=>message(e.message));
+}
+function deleteEntryButton(project,path) {
+  const button=document.createElement('button');button.className='delete-entry';button.type='button';button.textContent='×';button.title='Удалить '+path;button.setAttribute('aria-label','Удалить '+path);
+  button.onclick=event=>{event.preventDefault();event.stopPropagation();showFileAction('delete',project,path);};return button;
+}
 async function loadAgentSettings() {
   const {data} = await api('/agent-settings');
   $('agent-configs').replaceChildren();
@@ -273,7 +282,7 @@ $('agent-config-form').onsubmit=async event=>{
 async function loadFiles() {
   const request=++fileRequest, project=$('project').value;
   $('files').replaceChildren(); if(!project)return;
-  if(window.OceanChat){const row=document.createElement('div'),root=document.createElement('button');row.className='directory-root-line';row.dataset.directory='';root.className='file-entry project-root';root.textContent='⌂ '+($('project').selectedOptions[0]?.textContent||'Корень проекта');root.onclick=()=>window.OceanChat.selectDirectory('').catch(e=>message(e.message));row.append(root);$('files').append(row);}
+  {const row=document.createElement('div'),root=document.createElement('button');row.className='directory-root-line';row.dataset.directory='';root.className='file-entry project-root';root.textContent='⌂ '+($('project').selectedOptions[0]?.textContent||'Корень проекта');root.onclick=()=>selectFileDirectory('');row.append(root);$('files').append(row);}
   const fill=async(path,parent)=>{
     const {data}=await api(`/projects/${project}/files?path=${encodeURIComponent(path)}`);
     if(request!==fileRequest)return;
@@ -285,13 +294,13 @@ async function loadFiles() {
         if(request!==fileRequest)return;
         if(stat.type==='directory') {
           const details=document.createElement('details'), summary=document.createElement('summary'), children=document.createElement('div');
-          summary.textContent=name; summary.dataset.directory=relative; summary.onclick=()=>window.OceanChat?.selectDirectory(relative).catch(e=>message(e.message)); details.append(summary,children); item.append(details);
+          summary.textContent=name; summary.dataset.directory=relative; summary.onclick=()=>selectFileDirectory(relative);summary.append(deleteEntryButton(project,relative)); details.append(summary,children); item.append(details);
           let loaded=false;
           details.ontoggle=()=>{if(details.open&&!loaded){loaded=true;fill(relative,children).catch(e=>{loaded=false;children.textContent=e.message;});}};
           if(window.OceanChat&&(window.OceanChat.directory===relative||window.OceanChat.directory.startsWith(relative+'/')))details.open=true;
         } else {
           const button=document.createElement('button'); button.className='file-entry'; button.textContent=name;
-          button.onclick=()=>{if(window.OceanChat)window.OceanChat.selectDirectory(path).catch(e=>message(e.message));openFile(project,relative);}; item.append(button);
+          item.className='file-line';button.onclick=()=>{selectFileDirectory(path);openFile(project,relative);}; item.append(button,deleteEntryButton(project,relative));
         }
       } catch(error) { item.textContent=name+' · '+error.message; }
     }
@@ -333,3 +342,63 @@ $('save-file').onclick=async()=>{
 };
 $('close-file').onclick=closeFile;
 $('refresh-files').onclick=loadFiles;
+
+async function showFileAction(kind,project=$('project').value,path=window.OceanChat?.directory??fileDirectory) {
+  if(!project||fileAction?.busy)return;
+  const action={kind,project,path,plan:[],busy:false};fileAction=action;
+  $('file-action-title').textContent=kind==='delete'?'Удалить':'Создать '+(kind==='file'?'файл':'папку');
+  $('file-name-label').hidden=kind==='delete';$('file-action-name').required=kind!=='delete';$('file-action-name').value='';
+  $('file-action-description').textContent=kind==='delete'?path:'В папке: '+(path||'Корень проекта');
+  $('file-action-submit').textContent=kind==='delete'?'Удалить':'Создать';$('file-action-status').textContent='';$('file-action-submit').disabled=kind==='delete';
+  if(!$('file-action-dialog').open)$('file-action-dialog').showModal();
+  if(kind!=='delete'){$('file-action-name').focus();return;}
+  try {
+    if(!path)throw new Error('Корень проекта удалить нельзя');
+    let count=0;
+    const collect=async target=>{
+      if(++count>1000)throw new Error('Слишком много элементов. Удаляйте содержимое частями.');
+      const {data:stat}=await api(`/projects/${project}/files/stat?path=${encodeURIComponent(target)}`);
+      if(stat.type==='directory'){
+        const {data}=await api(`/projects/${project}/files?path=${encodeURIComponent(target)}`);
+        for(const name of data.entries)await collect(target+'/'+name);
+      }
+      const revision=target===openFileState?.path&&project===openFileState?.project&&openFileState.revision?openFileState.revision:stat.revision;
+      action.plan.push({path:target,revision});
+    };
+    await collect(path);if(fileAction!==action)return;
+    $('file-action-description').textContent=`Удалить «${path}»${action.plan.length>1?' со всем содержимым ('+action.plan.length+' элементов)':''}?`;
+    $('file-action-status').textContent='Это действие нельзя отменить в интерфейсе.';$('file-action-submit').disabled=false;
+  }catch(error){if(fileAction===action)$('file-action-status').textContent=error.message;}
+}
+$('new-file').onclick=()=>showFileAction('file');$('new-directory').onclick=()=>showFileAction('directory');
+$('delete-file').onclick=()=>{if(openFileState)showFileAction('delete',openFileState.project,openFileState.path);};
+$('file-action-close').onclick=()=>{if(!fileAction?.busy)$('file-action-dialog').close();};
+$('file-action-dialog').addEventListener('cancel',event=>{if(fileAction?.busy)event.preventDefault();});
+$('file-action-dialog').addEventListener('close',()=>{fileAction=null;});
+$('file-action-form').onsubmit=async event=>{
+  event.preventDefault();const action=fileAction;if(!action||action.busy||$('file-action-submit').disabled)return;
+  let path=action.path,removed=0;
+  try{
+    if(action.kind!=='delete'){
+      const name=$('file-action-name').value.trim();
+      if(!name||['.','..','.agents','.zfs'].includes(name)||/[\\/\x00-\x1f\x7f]/.test(name))throw new Error('Укажите имя без слешей и служебных символов');
+      path=path?path+'/'+name:name;
+    }
+    action.busy=true;$('file-action-submit').disabled=true;$('file-action-close').disabled=true;
+    $('file-action-status').textContent=action.kind==='delete'?'Удаляем…':'Создаём…';
+    if(action.kind==='delete'){
+      for(const item of action.plan){
+        await waitOperation(await api(`/projects/${action.project}/files?path=${encodeURIComponent(item.path)}${item.revision?'&expected_revision='+encodeURIComponent(item.revision):''}`,{method:'DELETE'}));removed++;
+        if(openFileState?.project===action.project&&openFileState.path===item.path)closeFile();
+      }
+      if(action.project===$('project').value){const directory=window.OceanChat?.directory??fileDirectory;if(directory===path||directory.startsWith(path+'/'))selectFileDirectory(path.split('/').slice(0,-1).join('/'));}
+    }else if(action.kind==='directory')await waitOperation(await api(`/projects/${action.project}/directories`,{method:'POST',body:JSON.stringify({path})}));
+    else await waitOperation(await api(`/projects/${action.project}/files/content?path=${encodeURIComponent(path)}`,{method:'PUT',body:JSON.stringify({content:'',expected_revision:null})}));
+    $('file-action-dialog').close();
+    if(action.project===$('project').value){await loadFiles();if(action.kind==='file')await openFile(action.project,path);}
+    message(action.kind==='delete'?'Удалено':action.kind==='file'?'Файл создан':'Папка создана');
+  }catch(error){
+    $('file-action-status').textContent=(error.message==='DirectoryLocked'?'Папка занята активной сессией. Завершите её перед изменением файлов.':error.message)+(removed?` Уже удалено: ${removed}. Обновите дерево перед повторной попыткой.`:'');
+    if(removed){action.plan=[];loadFiles().catch(()=>{});}else $('file-action-submit').disabled=false;
+  }finally{action.busy=false;$('file-action-close').disabled=false;}
+};

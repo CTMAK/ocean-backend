@@ -135,3 +135,47 @@ def test_chat_resume_keeps_uuid_history_and_requires_stopped_fenced_session(lab)
     assert lab.request('GET',f'/sessions/{session}/chat/events').json()['items']==before
     prepare=[v[2]['data'] for v in lab.service.calls if v[1]=='session.prepare'][-1]
     assert prepare['from_epoch']==1 and not prepare['restore']
+
+
+def test_claude_auth_code_is_scoped_and_not_saved_as_chat(lab):
+    project=lab.project()
+    result=lab.complete(lab.accept('POST',f'/projects/{project}/sessions',json={'path':'claude-login','agent_type':'claude','interface':'chat'}))
+    assert result['status']=='Succeeded',result
+    session=result['result']['session_id'];url=f'/sessions/{session}/chat/control'
+    body={'id':str(uuid4()),'action':'auth_code','code':'one-time-code'}
+    assert lab.request('POST',url,json=body,user='user_other').status_code==404
+    for code in ('bad\ncode','\u001b','x'*2049):
+        assert lab.request('POST',url,json={**body,'code':code}).status_code==422
+    assert lab.request('POST',url,json=body).status_code==202
+    call=next(v for v in lab.service.calls if v[1]=='chat.control')
+    assert call[2]['data']=={'action':'auth_code','data':{'code':'one-time-code'}}
+    assert lab.db.execute('SELECT count(*) AS n FROM chat_events WHERE session_id=%s',(session,)).fetchone()['n']==0
+    assert lab.db.execute('SELECT count(*) AS n FROM chat_turns WHERE session_id=%s',(session,)).fetchone()['n']==0
+
+
+def test_claude_account_login_keeps_unrelated_settings(lab):
+    import json
+    from ocean_backend import agent_settings
+    # Use the same authenticated account as the settings API.
+    owner=lab.request('GET','/auth/me').json()['id']
+    previous=lab.request('GET','/agent-settings/claude').json()
+    config={'env':{'ANTHROPIC_API_KEY':'fixture-key','ANTHROPIC_BASE_URL':'https://fixture.invalid','CUSTOM':'keep'},'model':'custom','language':'ru'}
+    response=lab.request('PUT','/agent-settings/claude',json={'content':json.dumps(config),'expected_revision':previous['revision']})
+    assert response.status_code==200,response.text
+    agent_settings.claude_account(lab.db,lab.settings,owner)
+    content=json.loads(lab.request('GET','/agent-settings/claude').json()['content'])
+    assert content=={'env':{'CUSTOM':'keep'},'language':'ru'}
+
+
+def test_opencode_account_selects_native_model_and_keeps_custom_provider(lab):
+    import json
+    from ocean_backend import agent_settings
+    owner=lab.request('GET','/auth/me').json()['id']
+    config={'model':'custom/qwen','provider':{'custom':{'options':{'apiKey':'custom-fixture'}},'openai':{'options':{'apiKey':'old-fixture','baseURL':'https://fixture.invalid'}}}}
+    response=lab.request('PUT','/agent-settings/opencode',json={'content':json.dumps(config),'expected_revision':None})
+    assert response.status_code==200,response.text
+    agent_settings.opencode_account(lab.db,lab.settings,owner,'openai/gpt-codex')
+    saved=json.loads(lab.request('GET','/agent-settings/opencode').json()['content'])
+    assert saved['model']=='openai/gpt-codex'
+    assert saved['provider']['custom']==config['provider']['custom']
+    assert saved['provider']['openai']['options']=={}

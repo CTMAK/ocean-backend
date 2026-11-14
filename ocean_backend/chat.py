@@ -49,7 +49,8 @@ class Upload(Input):
 
 class Control(Input):
     id: UUID = Field(strict=False)
-    action: Literal['cancel','auth_start','auth_cancel','answer']
+    action: Literal['cancel','auth_start','auth_cancel','auth_code','answer']
+    code: str | None = Field(default=None, min_length=1, max_length=2048, repr=False)
     turn_id: Annotated[UUID,Field(strict=False)] | None = None
     request_id: Annotated[UUID,Field(strict=False)] | None = None
     answers: dict[str,list[str]] = Field(default_factory=dict)
@@ -182,6 +183,12 @@ def submit(db, settings, owner, session_id, id, body):
 def control(db, settings, owner, session_id, body, factory):
     session=session_for_chat(db,owner,session_id,live=True)
     payload={}
+    if body.code is not None and (body.action!='auth_code' or any(ord(c)<32 or ord(c)>126 for c in body.code)):
+        raise Problem('InvalidChatControl',422)
+    if body.action=='auth_code':
+        if body.code is None or session['agent_type']!='claude':
+            raise Problem('InvalidChatControl',422)
+        payload={'code':body.code}
     if body.action=='cancel':
         if body.turn_id is None:
             raise Problem('InvalidChatControl',422)
@@ -269,6 +276,10 @@ def ingest(db, settings, session, result):
                 state={'completed':'Completed','cancelled':'Cancelled'}.get(event['data'].get('status'),'Failed')
                 db.execute('UPDATE chat_turns SET status=%s WHERE session_id=%s AND id=%s',(state,session['id'],turn))
             if event['kind']=='auth' and event['data'].get('logged_in') is True:
+                if session['agent_type']=='claude' and event['data'].get('account_type')=='claudeai':
+                    agent_settings.claude_account(db,settings,session['owner_id'])
+                if session['agent_type']=='opencode' and event['data'].get('account_model'):
+                    agent_settings.opencode_account(db,settings,session['owner_id'],event['data']['account_model'])
                 db.execute('''INSERT INTO agent_connections(user_id,agent_type,connected) VALUES (%s,%s,true)
                     ON CONFLICT(user_id,agent_type) DO UPDATE SET connected=true,updated_at=clock_timestamp()''',
                     (session['owner_id'],session['agent_type']))
@@ -377,7 +388,7 @@ def mount_routes(app, settings, actor, database):
         known={row['agent_type']:row['connected'] for row in db.execute('SELECT agent_type,connected FROM agent_connections WHERE user_id=%s',(user['id'],))}
         return {'items':[{'agent_type':agent,'connected':known.get(agent,False),
                           'configured':agent_settings.read(settings,user['id'],agent)['configured'],
-                          'device_login':agent in {'codex','opencode'}} for agent in agent_settings.FILES]}
+                          'account_login':True,'device_login':agent in {'codex','opencode'}} for agent in agent_settings.FILES]}
 
     @app.get(prefix+'/sessions/{session_id}/chat/events')
     def events(session_id: UUID,after: Annotated[int,Query(ge=0)]=0,limit: Annotated[int,Query(ge=1,le=100)]=64,
