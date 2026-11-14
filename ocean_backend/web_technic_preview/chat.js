@@ -247,7 +247,7 @@ const Chat={
   }else if(data.url&&this.authRequested&&$('connect-agent').open){
    let url;try{url=new URL(data.url);}catch{return;}if(url.protocol!=='https:')return;
    $('connect-device').hidden=false;$('connect-link').href=url.href;$('connect-link').textContent=url.host+url.pathname;$('connect-code').textContent=data.user_code||'';$('connect-status').textContent='Ожидаем завершения входа…';
-   $('connect-instructions').textContent=data.requires_code?'Откройте страницу входа. После подтверждения скопируйте код в поле ниже.':'Откройте страницу входа и введите код:';
+   $('connect-instructions').textContent=data.requires_code?'Откройте страницу входа. После подтверждения скопируйте код в поле ниже.':(data.instructions||'Откройте страницу входа и введите код:');
    $('connect-code-form').hidden=!data.requires_code;
   }else if(data.error){this.authPending=false;this.authRequested=false;$('connect-status').textContent=data.error;$('connect-submit').disabled=false;$('connect-code-submit').disabled=false;}
  },

@@ -4,7 +4,7 @@
     "passed": 50
   },
   "node_unit_tests": {
-    "passed": 84
+    "passed": 85
   },
   "browser_fixture": {
     "file_and_directory_creation": true,
@@ -33,5 +33,22 @@
     "oauth_url_returned": true,
     "cancel_preserves_sdk": true,
     "account_callback_completed": false
+  },
+  "deployed_api": {
+    "external_account_callback_completed": false,
+    "deployed_file_create_read_delete": true,
+    "claude": {
+      "native_ready": true,
+      "account_url": true,
+      "manual_code": true,
+      "device_code": false
+    },
+    "opencode": {
+      "native_ready": true,
+      "account_url": true,
+      "manual_code": false,
+      "device_code": true
+    },
+    "all_account_urls_returned": true
   }
 }
