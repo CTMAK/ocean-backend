@@ -28,11 +28,30 @@ function markdown(element,text){
  });
 }
 const Chat={
- directory:'',directorySessions:[],connections:new Map(),items:new Map(),turnElements:new Map(),attachmentURLs:[],draft:[],cursor:0,generation:0,historyRequest:0,session:null,ws:null,timer:null,ping:null,ready:false,busy:false,launching:false,activeTurn:null,pendingSend:null,
+ directory:'',directorySessions:[],projectSessions:[],sessionsProject:null,sessionsObservedAt:0,connections:new Map(),items:new Map(),turnElements:new Map(),attachmentURLs:[],draft:[],cursor:0,generation:0,historyRequest:0,session:null,ws:null,timer:null,ping:null,ready:false,busy:false,launching:false,activeTurn:null,pendingSend:null,
  async refreshConnections(){const {data}=await api('/agent-connections');this.connections=new Map(data.items.map(v=>[v.agent_type,v]));},
  updateDirectory(){
   $('selected-directory').textContent=this.directory||'Корень проекта';$('history-directory').textContent=this.directory||'Корень проекта';
   for(const node of document.querySelectorAll('[data-directory]'))node.classList.toggle('directory-selected',node.dataset.directory===this.directory);
+  this.renderDirectorySessions();
+ },
+ renderDirectorySessions(){
+  const active=this.sessionsProject===$('project').value&&Date.now()-this.sessionsObservedAt<30000
+   ?this.projectSessions.filter(s=>s.status==='Running'&&['chat-v1','terminal-v1'].includes(s.harness_version)):[];
+  const byDirectory=new Map();
+  for(const session of active){const list=byDirectory.get(session.scope)||[];list.push(session);byDirectory.set(session.scope,list);}
+  for(const node of document.querySelectorAll('#files [data-directory]')){
+   for(const badge of node.querySelectorAll('.directory-agent-badge'))badge.remove();
+   for(const session of byDirectory.get(node.dataset.directory)||[]){
+    const label=`Активная сессия · ${agentNames[session.agent_type]||session.agent_type} · ${session.title}`;
+    const badge=make('span','directory-agent-badge');badge.dataset.agent=session.agent_type;badge.dataset.session=session.id;
+    badge.title=label;badge.setAttribute('aria-label',label);badge.setAttribute('role','button');badge.tabIndex=0;
+    const dot=make('span','session-running-dot');dot.setAttribute('aria-hidden','true');badge.append(icon(session.agent_type),dot);
+    badge.onclick=event=>{event.preventDefault();event.stopPropagation();connectTerminal(session);};
+    badge.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopPropagation();badge.click();}};
+    node.append(badge);
+   }
+  }
  },
  async selectDirectory(path){
   if(path===this.directory){this.updateDirectory();return;}
@@ -42,14 +61,15 @@ const Chat={
   if(target)connectTerminal(target);
  },
  memoryKey(){return 'ocean-chat/'+$('project').value+'/'+this.directory;},
- projectChanged(){this.directory='';this.updateDirectory();this.disconnect();this.session=null;this.clear();},
+ projectChanged(){this.directory='';this.projectSessions=[];this.sessionsProject=null;this.updateDirectory();this.disconnect();this.session=null;this.clear();},
  async loadHistory(){
   const request=++this.historyRequest,project=$('project').value,directory=this.directory;
   if(!project){$('directory-sessions').replaceChildren();return;}
   const sessions=[];let cursor=null;
-  do{const {data}=await api(`/projects/${project}/sessions?limit=100&path=${encodeURIComponent(directory)}${cursor?'&cursor='+cursor:''}`);if(request!==this.historyRequest)return;sessions.push(...data.items);cursor=data.next_cursor;}while(cursor);
+  do{const {data}=await api(`/projects/${project}/sessions?limit=100${cursor?'&cursor='+cursor:''}`);if(request!==this.historyRequest)return;sessions.push(...data.items);cursor=data.next_cursor;}while(cursor);
   if(request!==this.historyRequest||project!==$('project').value||directory!==this.directory)return;
-  sessions.sort((a,b)=>b.created_at.localeCompare(a.created_at));this.directorySessions=sessions.filter(s=>['chat-v1','terminal-v1'].includes(s.harness_version));
+  this.projectSessions=sessions;this.sessionsProject=project;this.sessionsObservedAt=Date.now();this.renderDirectorySessions();
+  sessions.sort((a,b)=>b.created_at.localeCompare(a.created_at));this.directorySessions=sessions.filter(s=>s.scope===directory&&['chat-v1','terminal-v1'].includes(s.harness_version));
   $('directory-sessions').replaceChildren();
   for(const session of this.directorySessions){
    const button=make('button','history-entry');button.setAttribute('aria-current',String(selected?.id===session.id));button.append(icon(session.agent_type));
@@ -264,5 +284,10 @@ $('connect-form').onsubmit=e=>Chat.setup(e);$('connect-close').onclick=()=>$('co
 $('connect-agent').addEventListener('close',()=>{Chat.authRequested=false;$('connect-key').value='';});
 $('connect-method').onchange=()=>{$('connect-api-fields').hidden=$('connect-method').value!=='api';$('connect-submit').textContent=$('connect-method').value==='api'?'Сохранить и открыть чат':'Войти через ChatGPT';};
 $('connect-advanced').onclick=()=>{const agent=Chat.setupAgent;Chat.pendingAdvanced=agent;$('connect-agent').close();showAgentSettings(agent);};
+setInterval(()=>{
+ Chat.renderDirectorySessions();
+ if(token&&!document.hidden&&$('project').value)Chat.loadHistory().catch(()=>{});
+},10000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&token)Chat.loadHistory().catch(()=>{});});
 document.addEventListener('agent-config-saved',async event=>{if(Chat.pendingAdvanced===event.detail.agent){Chat.pendingAdvanced=null;$('agent-dialog').close();await Chat.startAgent(event.detail.agent,{force:true});}});
 })();

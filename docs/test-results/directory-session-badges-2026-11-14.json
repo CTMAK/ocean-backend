@@ -1,0 +1,14 @@
+{
+  "timestamp_utc": "2026-11-14T20:48:47.851Z",
+  "api": "browser fixtures",
+  "checks": [
+    "all three agent icons and green dots",
+    "exact directory scope",
+    "root session indicator",
+    "click and keyboard attach without new session",
+    "badge does not toggle folder",
+    "stopped session indicator removed",
+    "stale status indicator expires"
+  ],
+  "browser_errors": []
+}

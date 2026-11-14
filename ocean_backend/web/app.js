@@ -274,7 +274,7 @@ $('agent-config-form').onsubmit=async event=>{
 async function loadFiles() {
   const request=++fileRequest, project=$('project').value;
   $('files').replaceChildren(); if(!project)return;
-  if(window.OceanChat){const root=document.createElement('button');root.className='file-entry project-root';root.dataset.directory='';root.textContent='⌂ '+($('project').selectedOptions[0]?.textContent||'Корень проекта');root.onclick=()=>window.OceanChat.selectDirectory('').catch(e=>message(e.message));$('files').append(root);}
+  if(window.OceanChat){const row=document.createElement('div'),root=document.createElement('button');row.className='directory-root-line';row.dataset.directory='';root.className='file-entry project-root';root.textContent='⌂ '+($('project').selectedOptions[0]?.textContent||'Корень проекта');root.onclick=()=>window.OceanChat.selectDirectory('').catch(e=>message(e.message));row.append(root);$('files').append(row);}
   const fill=async(path,parent)=>{
     const {data}=await api(`/projects/${project}/files?path=${encodeURIComponent(path)}`);
     if(request!==fileRequest)return;
