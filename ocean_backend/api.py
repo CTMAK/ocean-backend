@@ -17,7 +17,7 @@ from pathlib import Path
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .auth import authenticate, login, logout
+from .auth import authenticate, login, logout, register
 from . import agent_settings, sharing
 from .commands import PROJECT_ACCESS, accessible_project, accessible_session, authority_ready, submit
 from .config import Settings
@@ -27,6 +27,11 @@ from .rpc import Rejected, Uncertain, client, storage_envelope
 MAX_FILE = 16 * 1024 * 1024
 MAX_BASE64 = 4 * ((MAX_FILE + 2) // 3)
 ERROR_MESSAGES = {
+    "RegistrationDisabled": "Самостоятельная регистрация отключена",
+    "TooManyRegistrationAttempts": "Слишком много попыток регистрации. Повторите позже",
+    "UsernameExists": "Этот логин уже занят",
+    "InvalidUsername": "Логин: 3–128 символов a-z, цифры и _.@+-, первый символ — буква или цифра",
+    "InvalidPassword": "Пароль: минимум 12 символов, максимум 1024 байта UTF-8",
     "Unauthenticated": "Требуется действительная сессия пользователя",
     "NotFound": "Ресурс не найден",
     "RevisionConflict": "Ревизия файла изменилась",
@@ -50,6 +55,14 @@ class Input(BaseModel):
 class Login(Input):
     username: str = Field(min_length=1, max_length=128)
     password: str = Field(min_length=1, max_length=1024, repr=False)
+
+
+class Registration(Login):
+    pass
+
+
+class RegistrationState(BaseModel):
+    enabled: bool
 
 
 class Token(BaseModel):
@@ -327,6 +340,17 @@ def create_app(settings=None, verifier=None):
         observed = row["observed_at"]
         return {**row, "observation_fresh": observed is not None and
                 0 <= (datetime.now(UTC) - observed).total_seconds() <= settings.timing.observation_max_age}
+
+    @app.get(prefix + "/auth/register", response_model=RegistrationState)
+    def registration_state():
+        return {"enabled": settings.registration_enabled}
+
+    @app.post(prefix + "/auth/register", status_code=201, response_model=Account)
+    def sign_up(body: Registration, request: Request, db=Depends(database)):
+        if not settings.registration_enabled:
+            raise Problem("RegistrationDisabled", 403)
+        return register(db, body.username, body.password,
+                        request.client.host if request.client else "unknown")
 
     @app.post(prefix + "/auth/login", response_model=Token)
     def sign_in(body: Login, request: Request, db=Depends(database)):

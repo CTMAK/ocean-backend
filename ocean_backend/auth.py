@@ -76,6 +76,39 @@ def authenticate(db, token):
     return row
 
 
+def register(db, name, password, address):
+    name = username(name)
+    password_bytes(password)
+    # Commit admission before hashing or creating the account. Failed and
+    # concurrent duplicate attempts must consume the same durable budget.
+    keys = sorted([(hashlib.sha256(("register/user/" + name).encode()).hexdigest(), 3),
+                   (hashlib.sha256(("register/ip/" + address).encode()).hexdigest(), 10)])
+    blocked = False
+    with db.transaction():
+        for key, limit in keys:
+            db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("register-limit/" + key,))
+            row = db.execute("""INSERT INTO login_limits (key,attempts,window_start)
+                VALUES (%s,0,clock_timestamp()) ON CONFLICT (key) DO UPDATE SET
+                attempts=CASE WHEN login_limits.window_start < clock_timestamp()-interval '1 hour'
+                    THEN 0 ELSE login_limits.attempts END,
+                window_start=CASE WHEN login_limits.window_start < clock_timestamp()-interval '1 hour'
+                    THEN clock_timestamp() ELSE login_limits.window_start END RETURNING attempts""", (key,)).fetchone()
+            blocked |= row["attempts"] >= limit
+        if not blocked:
+            for key, _ in keys:
+                db.execute("UPDATE login_limits SET attempts=attempts+1 WHERE key=%s", (key,))
+        db.execute("DELETE FROM login_limits WHERE window_start<clock_timestamp()-interval '1 day'")
+    if blocked:
+        raise Problem("TooManyRegistrationAttempts", 429)
+    with db.transaction():
+        # Bound public-registration scrypt memory across API processes.
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended('registration-hash',0))")
+        if db.execute("SELECT 1 FROM local_credentials WHERE username=%s", (name,)).fetchone():
+            raise Problem("UsernameExists")
+        user_id = set_password(db, name, password)
+    return {"id": user_id, "username": name, "admin": False}
+
+
 def login(db, name, password, address, ttl):
     try:
         name = username(name)

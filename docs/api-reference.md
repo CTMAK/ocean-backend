@@ -9,6 +9,8 @@ Backend. Основа URL: `https://ocean.rowolfs.ru/api/v1`.
 
 | Метод | Путь | Вход и результат |
 |---|---|---|
+| GET | `/auth/register` | `{enabled}` — доступность самостоятельной регистрации |
+| POST | `/auth/register` | `{username,password}` → 201 `{id,username,admin:false}`; без Bearer |
 | POST | `/auth/login` | `{username,password}` → `{access_token,token_type,expires_in}` |
 | GET | `/auth/me` | UUID, username, admin текущего пользователя |
 | POST | `/auth/logout` | Отзыв текущего токена, 204 |
@@ -16,9 +18,11 @@ Backend. Основа URL: `https://ocean.rowolfs.ru/api/v1`.
 Защищённые методы требуют `Authorization: Bearer <токен пользователя>`.
 Clerk/JWT не принимаются. Токены opaque, в PostgreSQL хранится SHA-256.
 Обычный login выдаёт 43200 секунд; auth.session_ttl настраивается в пределах
-300–86400 секунд. Отдельного API выдачи постоянных API keys, refresh, публичной
-регистрации и самостоятельного восстановления пароля нет. Управление аккаунтами
-выполняет серверная CLI. Индивидуально продлённые оператором записи auth_sessions
+300–86400 секунд. Регистрация включается `auth.registration_enabled`;
+при отключении POST возвращает 403. [Правила и ошибки](registration.md).
+Отдельного API выдачи постоянных API keys, refresh и самостоятельного
+восстановления пароля нет. Администрирование аккаунтов выполняет серверная CLI.
+Индивидуально продлённые оператором записи auth_sessions
 проверяются по их собственному expires_at; это не изменение login TTL.
 Токены и пароли в документацию и Git не включаются.
 

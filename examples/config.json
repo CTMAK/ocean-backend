@@ -28,6 +28,7 @@
     "observe_interval": 30
   },
   "auth": {
+    "registration_enabled": false,
     "origins": [
       "https://ocean.example.invalid"
     ],

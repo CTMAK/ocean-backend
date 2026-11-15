@@ -53,6 +53,7 @@ class Settings:
     session_ttl: int = 43200
     agent_config_dir: Path | None = None
     attachment_dir: Path | None = None
+    registration_enabled: bool = False
 
     @classmethod
     def load(cls):
@@ -69,6 +70,9 @@ class Settings:
         ttl = raw["auth"].get("session_ttl", 43200)
         if type(ttl) is not int or not 300 <= ttl <= 86400:
             raise ValueError("Invalid authentication session TTL")
+        registration_enabled = raw["auth"].get("registration_enabled", False)
+        if type(registration_enabled) is not bool:
+            raise ValueError("auth.registration_enabled must be a boolean")
         quotas = raw["quotas"]
         for quota in quotas.values():
             if (quota.keys() != {"live", "total", "state"}
@@ -83,4 +87,5 @@ class Settings:
             raise ValueError('Attachment directory must be absolute')
         return cls(os.environ["OCEAN_DATABASE_URL"],
                    Secrets(Path(os.environ["OCEAN_SECRET_KEY_FILE"]).read_bytes()),
-                   origins, raw["tls"], quotas, Timing(**raw.get("timing", {})), ttl, agent_dir, attachment_dir)
+                   origins, raw["tls"], quotas, Timing(**raw.get("timing", {})), ttl, agent_dir, attachment_dir,
+                   registration_enabled)
