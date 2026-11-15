@@ -1,0 +1,13 @@
+flowchart LR
+    U["Браузер: чат, файлы, терминал"] -->|"HTTPS и WSS"| C["Caddy: ocean.rowolfs.ru"]
+    C -->|"HTTP: LAN 8080"| A["Backend API"]
+    A -->|"Права, операции и история"| P[("PostgreSQL")]
+    W["Один orchestration worker"] <-->|"Устойчивые шаги и события"| P
+    W -->|"Административный mTLS"| Z["Storage .90:8443"]
+    W -->|"Controller mTLS"| N["Node .92:9443"]
+    A -->|"Файловые RPC и control"| Z
+    A -->|"PTY relay и chat control"| N
+    N -->|"Scoped FUSE и grant"| Z
+    N --> R["Контейнер: Codex, Claude или OpenCode"]
+    R -->|"Подключение выбранного провайдера"| M["API модели или вход по аккаунту"]
+    A --> F["Личные конфиги и вложения"]

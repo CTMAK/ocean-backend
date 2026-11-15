@@ -33,8 +33,9 @@ python -m ocean_backend.cli worker
 uvicorn ocean_backend.api:create_app --factory --host 127.0.0.1 --port 8080 --no-access-log
 ```
 
-HTTP слушает loopback. Для доступа с другой машины используйте доверенный HTTPS
-прокси. Выполните `POST /api/v1/auth/login` с JSON `username` и `password`,
+Команда выше слушает loopback. На установленном стенде используется
+`0.0.0.0:8080` для отдельного Caddy в LAN: `https://ocean.rowolfs.ru`.
+[Настройка Caddy и Origin](docs/operations.md#caddy-на-отдельном-сервере-локальной-сети). Выполните `POST /api/v1/auth/login` с JSON `username` и `password`,
 затем передавайте полученный `access_token` в `Authorization: Bearer …`.
 `GET /api/v1/auth/me` возвращает текущего пользователя,
 `POST /api/v1/auth/logout` отзывает текущий токен.
@@ -72,12 +73,27 @@ ssh -N -L 18080:127.0.0.1:8080 "demian:ocean-backend@95.31.166.227" -p 2222
 Откройте `http://localhost:18080/terminal`. Трафик между машинами защищён SSH.
 Для публикации браузерного клиента нужен HTTPS-прокси с WebSocket upgrade.
 
-## Документация
+## Документация и помощь
 
-- [ADR](docs/decisions/0001-backend.md)
-- [Механизмы, структура и эксплуатация](docs/operations.md)
-- [OpenAPI](docs/openapi.json)
-- [Отчёт о проверках](docs/test-report.md)
+[Срез документации и проверки 15.11.2026](docs/documentation-update-2026-11-15.md).
+
+- [Архитектура](docs/architecture.md) и [структура](docs/structure.md).
+- [Справочник API](docs/api-reference.md) и [OpenAPI](docs/openapi.json).
+- [Эксплуатация, Caddy и recovery](docs/operations.md).
+- [Чат, вход агентов и файлы](docs/chat.md).
+- [Возобновление сессий](docs/session-resume.md).
+- [Модели и вопросы](docs/models-questions.md).
+- [Терминал](docs/terminal-sessions.md).
+- [Переход основного фронтенда с Clerk](docs/frontend-migration.md).
+- [Локальная авторизация: ADR](docs/decisions/0002-local-auth.md).
+- [Исторический первый ADR](docs/decisions/0001-backend.md).
+- [Проверки и артефакты](docs/test-report.md).
+- [История Git](docs/diagrams/git.md).
+
+На 15.11.2026 подтверждены 50 Backend/PostgreSQL тестов, API/FUSE/native/browser
+сценарии; границы fixture и реальных провайдеров разделены в отчётах.
+Назначенный сопровождающий отдельно не указан. Для изменений сверять контракты
+с соседними Node/ZFS, сохранять ownership, locks и идемпотентность.
 
 ## Локальные пользователи и переход с Clerk
 

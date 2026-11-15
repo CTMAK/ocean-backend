@@ -1,0 +1,49 @@
+classDiagram
+    class Settings {
+        dsn
+        secrets
+        timing
+        session_ttl
+        load()
+    }
+    class Timing {
+        ttl
+        renew_before
+        reserve
+        observation_max_age
+    }
+    class Secrets {
+        encrypt(label, value)
+        decrypt(label, value)
+        fingerprint(value)
+    }
+    class Execution {
+        process()
+    }
+    class Client {
+        call(envelope)
+    }
+    class Directory {
+        path
+    }
+    class NewSession {
+        title
+        agent_type
+        interface
+    }
+    class Message {
+        text
+        attachments
+        model
+    }
+    class Control {
+        id
+        action
+        code
+        answers
+    }
+    Settings o-- Timing : настройки времени
+    Settings o-- Secrets : внедрённый ключ
+    Execution --> Settings : использует
+    Execution ..> Client : выполняет RPC
+    Directory <|-- NewSession : наследует path

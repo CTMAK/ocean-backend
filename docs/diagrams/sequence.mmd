@@ -1,0 +1,35 @@
+sequenceDiagram
+    participant U as Браузер
+    participant A as Backend API
+    participant P as PostgreSQL
+    participant W as Worker
+    participant Z as Storage
+    participant N as Node
+    U->>A: POST sessions: path, agent, interface=chat
+    A->>P: Проверить владельца, занять scope и slot, создать operation
+    A-->>U: 202 и status_url
+    W->>P: Сохранить RPC intent
+    W->>Z: grant.create и grant.phase agent
+    Z-->>W: Scoped grant и epoch
+    W->>N: session.prepare и session.start
+    N-->>W: Контейнер и bridge готовы
+    W->>P: Running и результат операции
+    U->>A: PUT chat/messages/UUID
+    A->>P: Зашифровать turn, записать outbox
+    W->>N: chat.send с прежним UUID при подтверждённом повторе
+    N-->>W: chat.read: события native CLI
+    W->>P: Commit событий и sequence
+    U->>A: WSS auth с after
+    A-->>U: История и поток событий
+    Note over U,N: Закрытие вкладки не останавливает контейнер
+    U->>A: POST stop
+    W->>N: session.terminal_stop
+    N-->>W: Writers остановлены, native сохранён локально
+    W->>Z: grant.revoke
+    Z-->>W: Fencing ACK
+    W->>P: Stopped, освободить scope и slot
+    U->>A: POST resume
+    A->>P: Повторный admission того же UUID
+    W->>Z: Новый grant и следующий epoch
+    W->>N: prepare from_epoch и start
+    N-->>W: Тот же native диалог на прежнем Node

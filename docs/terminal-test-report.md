@@ -1,5 +1,7 @@
 # Терминальный MVP: итоговая проверка 14.11.2026
 
+Исторический отчёт указанной даты. Актуальное состояние и новые проверки — [общий отчёт](test-report.md), [возобновление](session-resume.md).
+
 **31 тест Backend прошёл на Linux VM Ocean-backend за 23,25 с.** PostgreSQL
 18.7, Python 3.15.2, отдельная БД `ocean_backend_test` с уникальными схемами.
 [JUnit](test-results/backend-terminal-junit.xml) содержит результаты всех тестов.

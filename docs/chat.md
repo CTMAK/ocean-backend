@@ -71,10 +71,10 @@ WebSocket не разрешён для chat-v1 контейнера.
 - `GET /api/v1/agent-connections`: состояние подключений текущего пользователя.
 - Создание сессии: прежний `POST /projects/{id}/sessions`, `interface: "chat"`.
 - Список: `GET /projects/{id}/sessions?path=<relative directory>`.
-- `PUT /sessions/{id}/chat/messages/{UUID}`: `{text, attachments:[UUID]}` → 202.
+- `PUT /sessions/{id}/chat/messages/{UUID}`: `{text, attachments:[UUID], model?:string}` → 202.
 - `GET /sessions/{id}/chat/events?after=0&limit=64`: последовательность истории.
-- `POST /sessions/{id}/chat/control`: `{id: UUID, action, turn_id?, request_id?, answers?}`;
-  actions cancel, auth_start, auth_cancel, answer.
+- `POST /sessions/{id}/chat/control`: `{id: UUID, action, turn_id?, request_id?, answers?, code?}`;
+  actions cancel, auth_start, auth_cancel, auth_code, answer.
 - `PUT /sessions/{id}/chat/attachments/{UUID}`: `{filename, media_type, content:Base64}`.
 - `GET /sessions/{id}/chat/attachments/{UUID}`: авторизованное скачивание.
 - `WS /sessions/{id}/chat`: `{type:"auth", token, after:0}`, затем event/state frames.

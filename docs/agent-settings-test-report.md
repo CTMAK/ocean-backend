@@ -1,5 +1,7 @@
 # Настройки агентов и сохранение входа: 14.11.2026
 
+Исторический отчёт указанной даты. Актуальное состояние и новые проверки — [общий отчёт](test-report.md), [возобновление](session-resume.md).
+
 Backend: **40 PASS**, Python 3.15.2 / PostgreSQL на Linux VM Ocean-backend,
 27,37 с, отдельная БД ocean_backend_test, уникальные схемы. [JUnit](test-results/backend-agent-settings-junit.xml).
 9 новых тестов проверяют реальные приватные файлы, изоляцию пользователей,

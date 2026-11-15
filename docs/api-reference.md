@@ -1,0 +1,157 @@
+# Справочник HTTP и WebSocket API
+
+Сверено 15.11.2026 с `api.py`, `chat.py`, `terminal.py` и OpenAPI установленного
+Backend. Основа URL: `https://ocean.rowolfs.ru/api/v1`.
+Полные DTO и HTTP-коды: [openapi.json](openapi.json),
+[Swagger стенда](https://ocean.rowolfs.ru/docs). WebSocket описан отдельно ниже.
+
+## Авторизация
+
+| Метод | Путь | Вход и результат |
+|---|---|---|
+| POST | `/auth/login` | `{username,password}` → `{access_token,token_type,expires_in}` |
+| GET | `/auth/me` | UUID, username, admin текущего пользователя |
+| POST | `/auth/logout` | Отзыв текущего токена, 204 |
+
+Защищённые методы требуют `Authorization: Bearer <токен пользователя>`.
+Clerk/JWT не принимаются. Токены opaque, в PostgreSQL хранится SHA-256.
+Обычный login выдаёт 43200 секунд; auth.session_ttl настраивается в пределах
+300–86400 секунд. Отдельного API выдачи постоянных API keys, refresh, публичной
+регистрации и самостоятельного восстановления пароля нет. Управление аккаунтами
+выполняет серверная CLI. Индивидуально продлённые оператором записи auth_sessions
+проверяются по их собственному expires_at; это не изменение login TTL.
+Токены и пароли в документацию и Git не включаются.
+
+## Общие правила операций
+
+Мутации проектов/файлов и lifecycle сессий требуют `Idempotency-Key`.
+Ответ 202 содержит `{operation_id,status_url}`, также возвращается Location.
+`GET /operations/{id}` даёт status/stage/result/error/outcome_known.
+Статусы: Queued, Running, Succeeded, Failed, RecoveryRequired. При потере ответа
+повторять неизменный запрос с прежним ключом. Повтор другого payload с тем же
+ключом — конфликт. Нельзя объявлять RecoveryRequired успешным или снимать lock
+по таймауту. Сообщения/вложения используют UUID URL, control — UUID поля id;
+их ответы 202 не являются lifecycle operation polling.
+
+Списки проектов/сессий: `limit=1..100` (по умолчанию 50), cursor UUID из next_cursor;
+ответ `{items,next_cursor}`. Все ресурсы проверяются по владельцу; чужие UUID
+не дают доступа. Ошибки содержат code/message/trace_id; X-Trace-Id дублирует ID.
+
+## Проекты и файлы
+
+| Метод | Путь | Данные / результат |
+|---|---|---|
+| POST | `/projects` | `{name,quota_policy}` → операция создания |
+| GET | `/projects` | Собственные проекты, пагинация |
+| GET | `/projects/{id}` | Владелец через auth; id/name/status/storage_id/quota_policy |
+| GET | `/projects/{id}/files?path=` | Имена элементов папки в entries |
+| GET | `/projects/{id}/files/stat?path=…` | type/size/mode/mtime_ns/revision; include_revision=false отключает чтение хеша |
+| GET | `/projects/{id}/files/content?path=…` | Base64 content и SHA-256 revision |
+| PUT | `/projects/{id}/files/content?path=…` | `{content,expected_revision}` → операция записи |
+| POST | `/projects/{id}/directories` | `{path}` → операция создания папки |
+| POST | `/projects/{id}/files/rename` | `{path,target,expected_target_revision}` → операция переименования |
+| DELETE | `/projects/{id}/files?path=…&expected_revision=…` | Удаление файла с ревизией либо пустой папки |
+
+На стенде quota_policy=`test`. Пути относительные, пустая строка — корень
+для list/stat и запуска сессии. Для мутаций корень, traversal и служебные пути
+запрещены. Файл до 16 MiB. `expected_revision:null` означает создать без
+перезаписи; изменение требует хеш предыдущего содержимого. Для согласованной
+пары байтов/ревизии использовать content: stat метаданных и чтение ревизии —
+два отдельных Storage RPC. Запись/топологические изменения ограничены phase/locks.
+Рекурсивного DELETE нет: UI собирает список, подтверждает и удаляет снизу вверх.
+При конфликте останавливается и сообщает о частично выполненных действиях.
+
+## Сессии
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| POST | `/projects/{id}/sessions` | `{path,title?,agent_type,interface}` → операция запуска |
+| GET | `/projects/{id}/sessions` | Список; path фильтрует точное совпадение scope |
+| GET | `/sessions/{id}` | UUID, проект, scope, агент, статус, epoch и подтверждения lifecycle |
+| POST | `/sessions/{id}/stop` | Остановка chat-v1/terminal-v1, затем fencing и освобождение scope |
+| POST | `/sessions/{id}/resume` | Возобновление Stopped/fenced chat-v1 на том же worker с прежним UUID |
+| POST | `/sessions/{id}/turns` | Только test-v1: `{text}`, до 4096 UTF-8 байт |
+| POST | `/sessions/{id}/save` | Только test-v1: quiesce/checkpoint/finish/revoke |
+
+agent_type: codex/claude/opencode либо служебный ocean-test. interface: chat или
+terminal (default). Для настоящего чата явно передавать `interface:"chat"`.
+Работающий агент не завершается от закрытия вкладки. Его scope конфликтует с
+предками и потомками, другой агент в занятую папку не запускается. Terminal-v1
+native resume не поддерживается. Для test-v1 resume использует Finished generation.
+
+## Чат и вложения
+
+| Метод | Путь | Вход и результат |
+|---|---|---|
+| GET | `/sessions/{id}/chat/events?after=0&limit=64` | items событий после sequence; limit 1..100 |
+| PUT | `/sessions/{id}/chat/messages/{UUID}` | `{text,attachments?:[UUID],model?:string}` → id/status |
+| PUT | `/sessions/{id}/chat/attachments/{UUID}` | `{filename,media_type,content:Base64}` → метаданные |
+| GET | `/sessions/{id}/chat/attachments/{UUID}` | Байты вложения с MIME/именем |
+| POST | `/sessions/{id}/chat/control` | `{id:UUID,action,…}` → подтверждение приёма |
+| GET | `/agent-connections` | connected/configured/account_login/device_login по агентам |
+
+Один активный turn на сессию, text до 65536 UTF-8 байт, до 8 attachments.
+Вложение 1 байт–8 MiB; суммарно 64 MiB/сессию. PNG/JPEG/GIF/WebP, PDF,
+text/plain, text/markdown, application/octet-stream. Изображения проверяются
+по сигнатуре; поддержку модальности определяют native агент и модель.
+Повтор message/attachment UUID с иным содержимым возвращает конфликт.
+
+| action control | Дополнительные поля |
+|---|---|
+| cancel | turn_id UUID; остановить именно этот ответ |
+| auth_start | Начать вход; URL/код приходят событиями auth |
+| auth_cancel | Отменить текущий вход |
+| auth_code | code, до 2048 печатных ASCII символов; только Claude |
+| answer | request_id UUID, answers: объект question ID → массив строк |
+
+Codex/OpenCode используют ChatGPT Device Code. Claude — нативный
+`claude auth login --claudeai` со ссылкой и вводом кода в Ocean. Успешный вход
+сохраняется отдельно от конфигов. Control auth_code не сохраняет код как сообщение.
+Выбор модели передаётся со следующим сообщением; каталог приходит событием models.
+Примеры вопросов: [models-questions.md](models-questions.md).
+
+## Настройки
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/agent-settings` | Три личные конфигурации |
+| GET | `/agent-settings/{agent}` | agent_type/filename/configured/revision/content |
+| PUT | `/agent-settings/{agent}` | `{content:string,expected_revision:SHA256|null}` |
+
+codex → config.toml, claude → settings.json, opencode → opencode.json.
+До 64 KiB UTF-8; TOML либо JSON-объект. Настройки в приватном файловом каталоге
+Backend, не в проектном workspace. Применяются к новым сессиям; native resume
+сохраняет HOME прежней сессии. Успешное переключение на account auth — отдельное
+явное действие с применением в текущем процессе и будущей личной конфигурации.
+
+## WebSocket
+
+Чат: `wss://ocean.rowolfs.ru/api/v1/sessions/{UUID}/chat`.
+Первый frame в течение 5 секунд:
+
+```json
+{"type":"auth","token":"<токен пользователя>","after":0}
+```
+
+Сервер: attached, event, state, error. event содержит sequence/kind/turn_id/
+item_id/text/data. Виды событий: user, ready, delta, message, tool, tool_delta,
+turn_started, turn_completed, models, model, question, question_answered,
+question_closed, auth, usage, activity, error, delivery_error.
+После auth клиент отправляет только `{"type":"ping"}`; сообщения и control идут
+по HTTP. Для reconnect сохранять последний sequence; повтор истории не запускает
+новый агент. После resume ждать ready текущего epoch.
+
+Терминал: `/api/v1/sessions/{UUID}/terminal`; первый frame auth с offset вместо after.
+Ввод: `{type:"input",id:UUID,content:Base64}`, размер терминала:
+`{type:"resize",cols,rows}`. Сервер: attached/output/ack/exited/error.
+Неподтверждённый ввод автоматически не повторять. Браузерный Origin проверяется;
+HTTPS домен включён в auth.origins. Отключение socket не вызывает stop.
+
+## Готовность и диагностика
+
+`GET /live` и `GET /ready` находятся вне /api/v1 и доступны без токена.
+ready возвращает database/orchestration/dependencies; при неготовности HTTP 503.
+`GET /api/v1/admin/diagnostics` требует admin и показывает findings/storages/workers.
+Управление реестром выполняет CLI, HTTP регистрации worker нет.
+Основные ошибки: 401 токен, 403 права, 404 ресурс, 409 конфликт/блокировка,
+413 размер, 422 параметры, 429 login throttle, 502/503 upstream/готовность.

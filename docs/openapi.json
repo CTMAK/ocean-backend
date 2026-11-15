@@ -4537,9 +4537,23 @@
               "cancel",
               "auth_start",
               "auth_cancel",
+              "auth_code",
               "answer"
             ],
             "title": "Action"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
           },
           "turn_id": {
             "anyOf": [

@@ -1,5 +1,15 @@
 # Проверки Ocean Backend
 
+15.11.2026: текущий срез — **50 Backend / 85 Node / 33 Storage теста PASS**.
+Вход Claude/OpenCode через выдачу нативных OAuth ссылок/кода и файловый API
+проверены на установленном стенде. Реальный callback аккаунта завершает пользователь.
+[Результаты](test-results/account-files-2026-11-15.json),
+[API](api-reference.md), [HTTPS/Caddy](operations.md).
+
+HTTPS /ready возвращает 200, WebSocket upgrade и Origin проверены через Caddy;
+неавторизованный WS получает Unauthenticated. Это не тест реального model inference.
+Ниже сохранены отдельные датированные этапы, их счётчики не являются текущим итогом.
+
 15.11.2026: возобновление сохранённых чатов — **47 Backend / 81 Node PASS**,
 три native CLI, настоящий API/FUSE и browser click resume. [Отчёт](session-resume.md).
 
@@ -12,7 +22,7 @@ Backend/Node/FUSE/Storage и браузер. [Подробный отчёт](cha
 Актуальная проверка настроек агентов 14.11.2026: **40 Backend / 59 Node PASS**,
 браузерная форма и нативные CLI. [Подробный отчёт](agent-settings-test-report.md).
 
-Последний этап: **31 тест Backend, 55 тестов Node и три настоящих CLI в браузере**
+Терминальный этап 14.11: **31 тест Backend, 55 тестов Node и три настоящих CLI в браузере**
 прошли 14.11.2026. [Итоговый отчёт терминального MVP](terminal-test-report.md)
 содержит JUnit, JSON browser results, UUID, окружение и границы проверок.
 

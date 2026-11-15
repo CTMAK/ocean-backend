@@ -1,0 +1,69 @@
+erDiagram
+    USERS ||--o| LOCAL_CREDENTIALS : "локальный вход"
+    LOCAL_CREDENTIALS ||--o{ AUTH_SESSIONS : "токены"
+    USERS ||--o{ PROJECTS : "владеет"
+    STORAGES ||--o{ PROJECTS : "размещает"
+    WORKERS ||--o{ WORKER_STORAGES : "совместимость"
+    STORAGES ||--o{ WORKER_STORAGES : "совместимость"
+    PROJECTS ||--o{ SESSIONS : "сессии"
+    WORKERS ||--o{ SESSIONS : "исполняет"
+    SESSIONS ||--o| CHAT_STREAMS : "поток"
+    SESSIONS ||--o{ CHAT_EVENTS : "история"
+    SESSIONS ||--o{ CHAT_TURNS : "сообщения"
+    SESSIONS ||--o{ CHAT_ATTACHMENTS : "метаданные вложений"
+    USERS ||--o{ AGENT_CONNECTIONS : "подключения"
+    USERS ||--o{ OPERATIONS : "инициирует"
+    OPERATIONS ||--o{ RPC_STEPS : "шаги"
+    RPC_STEPS ||--o{ RPC_ATTEMPTS : "попытки"
+    SESSIONS ||--o| DIRECTORY_LOCKS : "блокировка"
+    SESSIONS ||--o| RESERVATIONS : "резерв слота"
+    USERS { uuid id PK }
+    LOCAL_CREDENTIALS { uuid user_id PK,FK
+        text username UK }
+    AUTH_SESSIONS { bytea token_hash PK
+        uuid user_id FK
+        timestamptz expires_at }
+    PROJECTS { uuid id PK
+        uuid owner_id FK
+        text storage_id FK }
+    STORAGES { text id PK }
+    WORKERS { text id PK }
+    WORKER_STORAGES { text worker_id PK,FK
+        text storage_id PK,FK }
+    SESSIONS { uuid id PK
+        uuid project_id FK
+        text worker_id FK
+        text scope
+        int epoch
+        text status }
+    CHAT_STREAMS { uuid session_id PK,FK
+        bigint source_sequence
+        bigint local_sequence }
+    CHAT_EVENTS { uuid session_id PK,FK
+        bigint sequence PK
+        bigint source_sequence
+        bytea event_secret }
+    CHAT_TURNS { uuid session_id PK,FK
+        uuid id PK
+        bytea body_secret
+        text status }
+    CHAT_ATTACHMENTS { uuid session_id PK,FK
+        uuid id PK
+        text filename }
+    AGENT_CONNECTIONS { uuid user_id PK,FK
+        text agent_type PK }
+    OPERATIONS { uuid id PK
+        uuid actor_id FK
+        uuid project_id FK
+        uuid session_id FK
+        text status }
+    RPC_STEPS { uuid id PK
+        uuid operation_id FK }
+    RPC_ATTEMPTS { uuid step_id PK,FK
+        int attempt PK }
+    DIRECTORY_LOCKS { uuid session_id PK,FK
+        uuid project_id FK
+        text scope }
+    RESERVATIONS { uuid session_id PK,FK
+        text worker_id FK
+        int slot }
