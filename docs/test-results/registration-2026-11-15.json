@@ -1,0 +1,25 @@
+{
+  "checks": [
+    "registration_form_enabled",
+    "public_registration_201",
+    "registered_account_login",
+    "new_user_is_not_admin",
+    "registered_account_create_project",
+    "registered_account_save_file",
+    "registered_account_reopen_file",
+    "duplicate_username_conflict",
+    "logout_login_preserves_project",
+    "logout"
+  ],
+  "username": "registration-smoke-87eb24fe0c",
+  "errors": [],
+  "userId": "bf2d5e6c-9b37-4280-939c-1a43100b8abf",
+  "projectId": "5c62a3bb-69d1-496c-882a-ee97d52737bf",
+  "backend_revision": "d05e49e",
+  "postgres_tests": {
+    "passed": 75,
+    "duration_seconds": 46.28,
+    "new_registration_tests": 19,
+    "database": "ocean_backend_test"
+  }
+}

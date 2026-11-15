@@ -85,13 +85,16 @@ ssh -N -L 18080:127.0.0.1:8080 "demian:ocean-backend@95.31.166.227" -p 2222
 - [Модели и вопросы](docs/models-questions.md).
 - [Терминал](docs/terminal-sessions.md).
 - [Переход основного фронтенда с Clerk](docs/frontend-migration.md).
+- [Задача фронтендеру, серверы, репозитории и правила Git](docs/frontend-handoff.md).
 - [Локальная авторизация: ADR](docs/decisions/0002-local-auth.md).
 - [Исторический первый ADR](docs/decisions/0001-backend.md).
 - [Проверки и артефакты](docs/test-report.md).
 - [История Git](docs/diagrams/git.md).
 
-На 15.11.2026 подтверждены 50 Backend/PostgreSQL тестов, API/FUSE/native/browser
-сценарии; границы fixture и реальных провайдеров разделены в отчётах.
+На 15.11.2026 подтверждены 75 Backend/PostgreSQL тестов и регистрация через
+публичный Frontend. [Отчёт регистрации](docs/registration-test-report.md).
+API/FUSE/native/browser сценарии предыдущих этапов и границы fixture/реальных
+провайдеров разделены в соответствующих отчётах.
 Назначенный сопровождающий отдельно не указан. Для изменений сверять контракты
 с соседними Node/ZFS, сохранять ownership, locks и идемпотентность.
 
