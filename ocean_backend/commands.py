@@ -3,11 +3,27 @@ from uuid import uuid4
 from .core import AUTHORITY_LOCK, Problem, overlaps
 
 FILES = ("file.write", "file.mkdir", "file.rename", "file.remove")
+PROJECT_ACCESS = """SELECT p.*, CASE WHEN p.owner_id=%s THEN 'owner' ELSE m.role END AS role
+    FROM projects p LEFT JOIN project_members m ON m.project_id=p.id AND m.user_id=%s"""
 
 
-def owned_project(db, actor, project_id, *, lock=False):
-    query = "SELECT * FROM projects WHERE id=%s AND owner_id=%s"
-    row = db.execute(query + (" FOR UPDATE" if lock else ""), (project_id, actor)).fetchone()
+def accessible_project(db, actor, project_id, *, lock=False, roles=None):
+    if lock:
+        db.execute("SELECT id FROM projects WHERE id=%s FOR UPDATE", (project_id,))
+    query = PROJECT_ACCESS + " WHERE p.id=%s AND (p.owner_id=%s OR m.role IS NOT NULL)"
+    row = db.execute(query, (actor, actor, project_id, actor)).fetchone()
+    if not row:
+        raise Problem("NotFound", 404)
+    if roles and row["role"] not in roles:
+        raise Problem("Forbidden", 403)
+    return row
+
+
+def accessible_session(db, actor, session_id):
+    row = db.execute("""SELECT s.* FROM sessions s JOIN projects p ON p.id=s.project_id
+        LEFT JOIN project_members m ON m.project_id=p.id AND m.user_id=%s
+        WHERE s.id=%s AND (p.owner_id=%s OR (m.role IS NOT NULL AND s.harness_version='test-v1'))""",
+        (actor, session_id, actor)).fetchone()
     if not row:
         raise Problem("NotFound", 404)
     return row
@@ -65,6 +81,14 @@ def submit(db, settings, actor, key, kind, inputs, *, trace, project_id=None, se
     with db.transaction():
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
                    (f"{actor}/{domain}/{key}",))
+        session = accessible_session(db, actor, session_id) if session_id else None
+        if session:
+            project_id = session["project_id"]
+        if kind != "project.create":
+            project = accessible_project(db, actor, project_id, lock=True, roles={"owner", "editor"})
+            if kind == "session.launch" and inputs.get("agent_type", "ocean-test") != "ocean-test":
+                if project["role"] != "owner":
+                    raise Problem("Forbidden", 403)
         previous = db.execute("""SELECT id, fingerprint FROM operations
             WHERE actor_id=%s AND idem_scope=%s AND idem_key=%s""", (actor, domain, key)).fetchone()
         if previous:
@@ -73,9 +97,6 @@ def submit(db, settings, actor, key, kind, inputs, *, trace, project_id=None, se
             return previous["id"]
         if not authority_ready(db, settings.timing):
             raise Problem("OrchestrationUnavailable", 503)
-        session = owned_session(db, actor, session_id) if session_id else None
-        if session:
-            project_id = session["project_id"]
         scope = inputs.get("path")
         target = inputs.get("target")
         reservation = None
@@ -94,11 +115,10 @@ def submit(db, settings, actor, key, kind, inputs, *, trace, project_id=None, se
             inputs = {"project_id": str(project_id), "owner_id": str(actor),
                       "quotas": settings.quotas[policy]}
         else:
-            project = owned_project(db, actor, project_id, lock=True)
             if project["status"] != "Ready":
                 raise Problem("ProjectNotReady")
             if session:
-                session = owned_session(db, actor, session_id)
+                session = accessible_session(db, actor, session_id)
                 scope = session["scope"]
             if kind in {"session.launch", "session.resume"}:
                 native_resume = bool(session and session['harness_version']=='chat-v1')

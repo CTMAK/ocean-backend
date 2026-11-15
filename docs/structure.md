@@ -4,6 +4,7 @@
 ocean_backend/
   api.py                 HTTP DTO, маршруты, admission и web_technic_preview
   auth.py                scrypt, opaque Bearer-сессии и login throttle PostgreSQL
+  sharing.py             приглашения, роли проекта и идемпотентность
   config.py              Settings, Timing, внешние ссылки на private config
   core.py                Secrets, DB, пути и проверка пересечений
   commands.py            ownership, идемпотентный допуск, scope locks и slots
@@ -16,10 +17,14 @@ ocean_backend/
   agent_settings.py      приватные конфиги пользователя и проверка revision
   cli.py                 registry, worker и локальное управление пользователями
   web_technic_preview/   HTML/CSS/JS, редактор файлов, chat и terminal
-migrations/versions/     0001 control, 0002 auth, 0003 session metadata, 0004 chat
+migrations/versions/     0001 control, 0002 auth, 0003 session metadata, 0004 chat, 0005 sharing
 examples/                безопасные конфиги и systemd LAN drop-in
 tests/                  PostgreSQL fixtures, контракт, recovery и VM runners
 docs/                   API, архитектура, ADR, отчёты и диаграммы
+deploy/                 инструкции развёртывания и обновления
+scripts/                экспорт и проверка OpenAPI
+.github/                CI и шаблоны задач
+.githooks/               локальные проверки Git
 ```
 
 ## Границы ответственности и типы

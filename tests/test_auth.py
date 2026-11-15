@@ -47,6 +47,30 @@ def test_login_logout_and_expiry(lab):
         assert http.get("/api/v1/projects", headers={"Authorization": "Bearer eyJ.legacy.jwt"}).status_code == 401
 
 
+def test_local_login_can_accept_project_invite(lab):
+    project_id = lab.project()
+    owner = identity(lab.db, "test", "user_owner")["id"]
+    set_password(lab.db, "owner", PASSWORD, existing_user=owner)
+    set_password(lab.db, "reader", PASSWORD)
+    path = f"/api/v1/projects/{project_id}"
+    with client(lab) as http:
+        owner_token = signin(http, name="owner").json()["access_token"]
+        member_token = signin(http, name="reader").json()["access_token"]
+        owner_headers = {"Authorization": f"Bearer {owner_token}", "Idempotency-Key": str(uuid4())}
+        member_headers = {"Authorization": f"Bearer {member_token}", "Idempotency-Key": str(uuid4())}
+        assert http.get(path, headers=member_headers).status_code == 404
+        invitation = http.post(path + "/invites", headers=owner_headers, json={"role": "reader"})
+        assert invitation.status_code == 201
+        accepted = http.post("/api/v1/project-invites/accept", headers=member_headers,
+                             json={"token": invitation.json()["token"]})
+        assert accepted.json() == {"project_id": project_id, "role": "reader"}
+        assert http.get(path, headers=member_headers).json()["role"] == "reader"
+        member = http.get(path + "/members", headers=owner_headers).json()["items"][0]
+        assert member["username"] == "reader"
+        assert http.delete(path + "/members/" + member["id"], headers=owner_headers).status_code == 204
+        assert http.get(path, headers=member_headers).status_code == 404
+
+
 def test_password_reset_revokes_all_sessions(lab):
     user = set_password(lab.db, "alice", PASSWORD)
     with client(lab) as http:

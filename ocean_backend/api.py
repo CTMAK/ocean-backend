@@ -18,8 +18,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .auth import authenticate, login, logout
-from . import agent_settings
-from .commands import authority_ready, owned_project, owned_session, submit
+from . import agent_settings, sharing
+from .commands import PROJECT_ACCESS, accessible_project, accessible_session, authority_ready, submit
 from .config import Settings
 from .core import Problem, connect, path_parts
 from .rpc import Rejected, Uncertain, client, storage_envelope
@@ -40,6 +40,7 @@ Revision = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 PathString = Annotated[str, StringConstraints(max_length=4096)]
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", pattern=r"^[!-~]{1,128}$")]
 Limit = Annotated[int, Query(ge=1, le=100)]
+MemberRole = Literal["reader", "editor"]
 
 
 class Input(BaseModel):
@@ -127,6 +128,41 @@ class Project(BaseModel):
     quota_policy: str
     status: str
     storage_id: str
+    role: Literal["owner", "reader", "editor"]
+
+
+class MemberPermission(Input):
+    role: MemberRole
+
+
+class CreateInvitation(MemberPermission):
+    ttl_hours: int = Field(default=24, ge=1, le=168)
+
+
+class AcceptInvitation(Input):
+    token: str = Field(min_length=101, max_length=101)
+
+
+class Invitation(BaseModel):
+    id: UUID
+    role: MemberRole
+    expires_at: datetime
+
+
+class IssuedInvitation(Invitation):
+    token: str
+
+
+class AcceptedInvitation(BaseModel):
+    project_id: UUID
+    role: MemberRole
+
+
+class Member(BaseModel):
+    id: UUID
+    role: MemberRole
+    joined_at: datetime
+    username: str | None
 
 
 class Session(BaseModel):
@@ -356,18 +392,63 @@ def create_app(settings=None, verifier=None):
 
     @app.get(prefix + "/projects", response_model=Page[Project])
     def list_projects(limit: Limit = 50, cursor: UUID | None = None, user=Depends(actor), db=Depends(database)):
-        rows = db.execute("""SELECT id,name,quota_policy,status,storage_id FROM projects WHERE owner_id=%s
-            AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT %s""",
-            (user["id"], cursor, cursor, limit + 1)).fetchall()
+        actor_id = user["id"]
+        rows = db.execute(PROJECT_ACCESS + """ WHERE (p.owner_id=%s OR m.role IS NOT NULL)
+            AND (%s::uuid IS NULL OR p.id>%s) ORDER BY p.id LIMIT %s""",
+            (actor_id, actor_id, actor_id, cursor, cursor, limit + 1)).fetchall()
         return page(rows, limit)
 
     @app.get(prefix + "/projects/{project_id}", response_model=Project)
     def project(project_id: UUID, user=Depends(actor), db=Depends(database)):
-        return owned_project(db, user["id"], project_id)
+        return accessible_project(db, user["id"], project_id)
+
+    @app.post(prefix + "/projects/{project_id}/invites", status_code=201, response_model=IssuedInvitation)
+    def create_invitation(project_id: UUID, body: CreateInvitation, key: IdempotencyKey,
+                          user=Depends(actor), db=Depends(database)):
+        return sharing.create_invite(db, settings.secrets, user["id"], project_id, key, body.role, body.ttl_hours)
+
+    @app.get(prefix + "/projects/{project_id}/invites", response_model=Page[Invitation])
+    def invitations(project_id: UUID, limit: Limit = 50, cursor: UUID | None = None,
+                    user=Depends(actor), db=Depends(database)):
+        accessible_project(db, user["id"], project_id, roles={"owner"})
+        rows = db.execute("""SELECT id,role,expires_at FROM project_invites WHERE project_id=%s AND NOT revoked
+            AND accepted_by IS NULL AND expires_at > clock_timestamp()
+            AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT %s""",
+            (project_id, cursor, cursor, limit + 1)).fetchall()
+        return page(rows, limit)
+
+    @app.post(prefix + "/project-invites/accept", response_model=AcceptedInvitation)
+    def accept_invitation(body: AcceptInvitation, key: IdempotencyKey, user=Depends(actor), db=Depends(database)):
+        return sharing.accept_invite(db, settings.secrets, user["id"], key, body.token)
+
+    @app.delete(prefix + "/projects/{project_id}/invites/{invite_id}", status_code=204)
+    def revoke_invitation(project_id: UUID, invite_id: UUID, key: IdempotencyKey,
+                          user=Depends(actor), db=Depends(database)):
+        sharing.manage(db, settings.secrets, user["id"], project_id, key, "revoke_invite", invite_id)
+
+    @app.get(prefix + "/projects/{project_id}/members", response_model=Page[Member])
+    def members(project_id: UUID, limit: Limit = 50, cursor: UUID | None = None,
+                user=Depends(actor), db=Depends(database)):
+        accessible_project(db, user["id"], project_id, roles={"owner"})
+        rows = db.execute("""SELECT m.user_id AS id,m.role,m.joined_at,c.username FROM project_members m
+            LEFT JOIN local_credentials c ON c.user_id=m.user_id WHERE m.project_id=%s
+            AND (%s::uuid IS NULL OR m.user_id>%s) ORDER BY m.user_id LIMIT %s""",
+            (project_id, cursor, cursor, limit + 1)).fetchall()
+        return page(rows, limit)
+
+    @app.put(prefix + "/projects/{project_id}/members/{member_id}", status_code=204)
+    def change_member(project_id: UUID, member_id: UUID, body: MemberPermission, key: IdempotencyKey,
+                      user=Depends(actor), db=Depends(database)):
+        sharing.manage(db, settings.secrets, user["id"], project_id, key, "change_role", member_id, body.role)
+
+    @app.delete(prefix + "/projects/{project_id}/members/{member_id}", status_code=204)
+    def remove_member(project_id: UUID, member_id: UUID, key: IdempotencyKey,
+                      user=Depends(actor), db=Depends(database)):
+        sharing.manage(db, settings.secrets, user["id"], project_id, key, "remove_member", member_id)
 
     def read_file(db, user, project_id, path, method, trace):
         path_parts(path, root=method in {"file.list", "file.stat"})
-        row = owned_project(db, user["id"], project_id)
+        row = accessible_project(db, user["id"], project_id)
         if row["status"] != "Ready":
             raise Problem("ProjectNotReady")
         storage = db.execute("SELECT * FROM storages WHERE id=%s", (row["storage_id"],)).fetchone()
@@ -455,17 +536,18 @@ def create_app(settings=None, verifier=None):
     @app.get(prefix + "/projects/{project_id}/sessions", response_model=Page[Session])
     def list_sessions(project_id: UUID, limit: Limit = 50, cursor: UUID | None = None, path: PathString | None = None,
                       user=Depends(actor), db=Depends(database)):
-        owned_project(db, user["id"], project_id)
+        project = accessible_project(db, user["id"], project_id)
         if path is not None:
             path_parts(path, root=True)
         rows = db.execute("""SELECT * FROM sessions WHERE project_id=%s AND
-            (%s::uuid IS NULL OR id>%s) AND (%s::text IS NULL OR scope=%s) ORDER BY id LIMIT %s""",
-            (project_id, cursor, cursor, path, path, limit + 1)).fetchall()
+            (%s::uuid IS NULL OR id>%s) AND (%s::text IS NULL OR scope=%s)
+            AND (%s OR harness_version='test-v1') ORDER BY id LIMIT %s""",
+            (project_id, cursor, cursor, path, path, project["role"] == "owner", limit + 1)).fetchall()
         return page([session_view(row) for row in rows], limit)
 
     @app.get(prefix + "/sessions/{session_id}", response_model=Session)
     def session(session_id: UUID, user=Depends(actor), db=Depends(database)):
-        return session_view(owned_session(db, user["id"], session_id))
+        return session_view(accessible_session(db, user["id"], session_id))
 
     @app.post(prefix + "/sessions/{session_id}/turns", status_code=202, response_model=Accepted)
     def turn(session_id: UUID, body: Turn, key: IdempotencyKey, request: Request, response: Response,
@@ -495,9 +577,12 @@ def create_app(settings=None, verifier=None):
 
     @app.get(prefix + "/operations/{operation_id}", response_model=Operation)
     def operation(operation_id: UUID, user=Depends(actor), db=Depends(database)):
-        row = db.execute("""SELECT id,trace_id,project_id,session_id,kind,status,stage,outcome_known,result,error_code
-            FROM operations WHERE id=%s AND actor_id=%s AND kind<>'session.renew'""",
-            (operation_id, user["id"])).fetchone()
+        row = db.execute("""SELECT o.id,o.trace_id,o.project_id,o.session_id,o.kind,o.status,o.stage,
+            o.outcome_known,o.result,o.error_code FROM operations o JOIN projects p ON p.id=o.project_id
+            LEFT JOIN project_members m ON m.project_id=p.id AND m.user_id=%s
+            WHERE o.id=%s AND o.kind<>'session.renew'
+            AND (p.owner_id=%s OR (m.role IS NOT NULL AND o.actor_id=%s))""",
+            (user["id"], operation_id, user["id"], user["id"])).fetchone()
         if not row:
             raise Problem("NotFound", 404)
         if row["error_code"]:

@@ -33,7 +33,7 @@ API = "/api/v1"
 
 class Verifier:
     def authenticate(self, db, token):
-        if token not in {"user_owner", "user_other"}:
+        if token not in {"user_owner", "user_other", "user_third"}:
             raise Problem("Unauthenticated", 401)
         return {**identity(db, ISSUER, token), "username": token}
 
@@ -376,3 +376,109 @@ def test_background_worker_consumes_durable_queue(lab):
             stop.set()
             future.result(timeout=10)
     assert lab.http.get("/ready").status_code == 503
+
+
+def test_sharing_role_changes_and_revocation(lab):
+    project = lab.project()
+    route = f"/projects/{project}"
+    path = route + "/files/content?path=shared.txt"
+    body = {"content": "YQ==", "expected_revision": None}
+    assert lab.request("GET", route, user="user_other").status_code == 404
+    issued = lab.request("POST", route + "/invites", key="invite", json={"role": "reader"})
+    assert issued.status_code == 201
+    token = issued.json()["token"]
+    assert lab.request("POST", route + "/invites", key="invite", json={"role": "reader"}).json() == issued.json()
+    assert "token" not in lab.request("GET", route + "/invites").json()["items"][0]
+    accept = "/project-invites/accept"
+    assert lab.request("POST", accept, key="accept", json={"token": token}, user="user_other").json()["role"] == "reader"
+    assert lab.request("POST", accept, json={"token": token}, user="user_third").status_code == 404
+    assert lab.request("GET", "/projects", user="user_other").json()["items"][0]["role"] == "reader"
+    assert lab.request("PUT", path, user="user_other", json=body).status_code == 403
+    assert lab.request("POST", route + "/invites", user="user_other", json={"role": "editor"}).status_code == 403
+    member = lab.request("GET", route + "/members").json()["items"][0]
+    member_path = route + "/members/" + member["id"]
+    assert lab.request("PUT", member_path, key="promote", json={"role": "editor"}).status_code == 204
+    write = lab.accept("PUT", path, user="user_other", key="write", json=body)
+    assert lab.complete(write)["status"] == "Succeeded"
+    assert lab.request("GET", f"/operations/{write}", user="user_other").status_code == 200
+    assert lab.request("GET", path, user="user_other").json()["content"] == body["content"]
+    session = lab.launch(project)
+    assert lab.request("GET", f"/sessions/{session}", user="user_other").status_code == 200
+    turn = lab.accept("POST", f"/sessions/{session}/turns", user="user_other", json={"text": "editor turn"})
+    assert lab.complete(turn)["result"]["workspace_durable"]
+    assert lab.request("GET", f"/operations/{turn}", user="user_other").status_code == 200
+    assert lab.request("PUT", member_path, json={"role": "reader"}).status_code == 204
+    assert lab.request("PUT", member_path, key="promote", json={"role": "editor"}).status_code == 204
+    assert lab.request("PUT", path, user="user_other", key="write", json=body).status_code == 403
+    assert lab.request("POST", f"/sessions/{session}/save", user="user_other").status_code == 403
+    assert lab.request("DELETE", member_path, key="remove").status_code == 204
+    assert lab.request("DELETE", member_path, key="remove").status_code == 204
+    assert lab.request("GET", path, user="user_other").status_code == 404
+    assert lab.request("GET", f"/sessions/{session}", user="user_other").status_code == 404
+    assert lab.request("GET", f"/operations/{write}", user="user_other").status_code == 404
+    assert lab.request("PUT", path, user="user_other", key="write", json=body).status_code == 404
+    assert lab.request("POST", accept, key="accept", json={"token": token}, user="user_other").status_code == 404
+
+
+def test_invitation_expiry_revocation_and_concurrent_acceptance(lab):
+    path = f"/projects/{lab.project()}/invites"
+    accept = "/project-invites/accept"
+    expired = lab.request("POST", path, json={"role": "editor"}).json()
+    lab.db.execute("UPDATE project_invites SET expires_at=clock_timestamp() WHERE id=%s", (expired["id"],))
+    assert lab.request("POST", accept, json={"token": expired["token"]}, user="user_other").status_code == 404
+    revoked = lab.request("POST", path, json={"role": "editor"}).json()
+    assert lab.request("DELETE", path + "/" + revoked["id"]).status_code == 204
+    assert lab.request("POST", accept, json={"token": revoked["token"]}, user="user_other").status_code == 404
+    token = lab.request("POST", path, json={"role": "editor"}).json()["token"]
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        results = list(threads.map(lambda user: lab.request("POST", accept, json={"token": token}, user=user),
+                                   ("user_other", "user_third")))
+    assert sorted(r.status_code for r in results) == [200, 404]
+
+
+def test_nonintersecting_scopes_do_not_contend(lab):
+    project = lab.project()
+    lab.db.execute("UPDATE workers SET slots=2,capabilities=jsonb_set(capabilities,'{capacity,max_sessions}','2')")
+    path = f"/projects/{project}/sessions"
+    lab.accept("POST", path, json={"path": "a"})
+    lab.accept("POST", path, json={"path": "ab"})
+    assert lab.request("POST", path, json={"path": "a/nested"}).json()["code"] == "DirectoryLocked"
+    assert lab.db.execute("SELECT count(*) AS n FROM reservations").fetchone()["n"] == 2
+
+
+def test_storage_revoke_between_renewal_steps_keeps_reservation(lab, monkeypatch):
+    session = lab.launch(lab.project())
+    old_deadline = time.time() + 100
+    lab.db.execute("UPDATE sessions SET deadline=%s WHERE id=%s", (old_deadline, session))
+    original = lab.service.storage
+
+    def revoke_after_renew(method, data):
+        result = original(method, data)
+        if method == "grant.renew":
+            original("grant.revoke", {"grant_id": data["grant_id"]})
+        return result
+
+    monkeypatch.setattr(lab.service, "storage", revoke_after_renew)
+    schedule_renewal(lab.db, lab.settings)
+    op = lab.db.execute("SELECT id FROM operations WHERE kind='session.renew'").fetchone()["id"]
+    assert lab.complete(op)["error_code"] == "GrantExpired"
+    assert lab.db.execute("SELECT deadline FROM sessions WHERE id=%s", (session,)).fetchone()["deadline"] == old_deadline
+    assert lab.db.execute("SELECT state FROM reservations").fetchone()["state"] == "Recovery"
+
+
+def test_coordinated_renewal_survives_previous_deadline(lab, monkeypatch):
+    session = lab.launch(lab.project())
+    current = time.time()
+    old_deadline = current + 100
+    lab.db.execute("UPDATE sessions SET deadline=%s WHERE id=%s", (old_deadline, session))
+    node_session = lab.service.sessions[session]
+    node_session["expires_at"] = old_deadline
+    lab.service.grants[node_session["grant_id"]]["expires_at"] = old_deadline
+    schedule_renewal(lab.db, lab.settings)
+    op = lab.db.execute("SELECT id FROM operations WHERE kind='session.renew'").fetchone()["id"]
+    assert lab.complete(op)["status"] == "Succeeded"
+    monkeypatch.setattr(time, "time", lambda: current + 110)
+    turn = lab.accept("POST", f"/sessions/{session}/turns", json={"text": "after previous deadline"})
+    assert lab.complete(turn)["result"]["workspace_durable"]
+    save = lab.accept("POST", f"/sessions/{session}/save")
+    assert lab.complete(save)["result"]["fenced"]

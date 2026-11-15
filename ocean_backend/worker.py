@@ -46,6 +46,8 @@ def event(name, *, op=None, step=None, method=None, duration=None, code=None, re
     if session:
         payload.update({key: session[key] for key in ("grant_id", "epoch", "generation", "writers_stopped")})
         payload["cleanup_confirmed"] = session["cleanup_confirmed"]
+        payload["staging_status"] = ("cleanup_confirmed" if session["cleanup_confirmed"] else
+                                     "retained" if code == "SaveFailed" else "unknown")
     LOG.info(json.dumps(payload, default=str, separators=(",", ":")))
 
 

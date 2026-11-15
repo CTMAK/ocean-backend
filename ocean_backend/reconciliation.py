@@ -109,7 +109,10 @@ def worker_observation(db, settings, factory):
             terminal_agents = {}
         terminal_agents = {key: value for key, value in terminal_agents.items()
                            if key in {'codex', 'claude', 'opencode'} and isinstance(value, str) and len(value) <= 64}
-        safe_capabilities = {"capacity": {"max_sessions": capacity["max_sessions"]},
+        safe_capabilities = {"engine": "docker", "lease_update": True,
+            "storage_protocol": "ocean-zfs-rpc-v1", "storage_identity": worker["node_id"],
+            "harnesses": [{"agent": "ocean-test", "version": "test-v1"}],
+            "capacity": {"max_sessions": capacity["max_sessions"]},
                              'terminal_agents': terminal_agents} if compatible else {}
         if compatible:
             chat_agents = capabilities.get('chat_agents', {})
