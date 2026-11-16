@@ -5669,6 +5669,21 @@
               "editor"
             ],
             "title": "Role"
+          },
+          "target_kind": {
+            "type": "string",
+            "enum": [
+              "project",
+              "directory",
+              "file"
+            ],
+            "title": "Target Kind",
+            "default": "project"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path",
+            "default": ""
           }
         },
         "type": "object",
@@ -5885,6 +5900,22 @@
             "minimum": 1.0,
             "title": "Ttl Hours",
             "default": 24
+          },
+          "target_kind": {
+            "type": "string",
+            "enum": [
+              "project",
+              "directory",
+              "file"
+            ],
+            "title": "Target Kind",
+            "default": "project"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4096,
+            "title": "Path",
+            "default": ""
           }
         },
         "additionalProperties": false,
@@ -6049,6 +6080,21 @@
             "type": "string",
             "format": "date-time",
             "title": "Expires At"
+          },
+          "target_kind": {
+            "type": "string",
+            "enum": [
+              "project",
+              "directory",
+              "file"
+            ],
+            "title": "Target Kind",
+            "default": "project"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path",
+            "default": ""
           }
         },
         "type": "object",
@@ -6078,6 +6124,21 @@
             "type": "string",
             "format": "date-time",
             "title": "Expires At"
+          },
+          "target_kind": {
+            "type": "string",
+            "enum": [
+              "project",
+              "directory",
+              "file"
+            ],
+            "title": "Target Kind",
+            "default": "project"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path",
+            "default": ""
           },
           "token": {
             "type": "string",
@@ -6146,6 +6207,24 @@
               }
             ],
             "title": "Username"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "User Id"
+          },
+          "target_kind": {
+            "type": "string",
+            "enum": [
+              "project",
+              "directory",
+              "file"
+            ],
+            "title": "Target Kind"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
           }
         },
         "type": "object",
@@ -6153,7 +6232,10 @@
           "id",
           "role",
           "joined_at",
-          "username"
+          "username",
+          "user_id",
+          "target_kind",
+          "path"
         ],
         "title": "Member"
       },
@@ -6513,6 +6595,13 @@
               "editor"
             ],
             "title": "Role"
+          },
+          "access": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceAccess"
+            },
+            "type": "array",
+            "title": "Access"
           }
         },
         "type": "object",
@@ -6522,7 +6611,8 @@
           "quota_policy",
           "status",
           "storage_id",
-          "role"
+          "role",
+          "access"
         ],
         "title": "Project"
       },
@@ -6595,6 +6685,39 @@
           "expected_target_revision"
         ],
         "title": "Rename"
+      },
+      "ResourceAccess": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "project",
+              "directory",
+              "file"
+            ],
+            "title": "Kind"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "reader",
+              "editor"
+            ],
+            "title": "Role"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "path",
+          "role"
+        ],
+        "title": "ResourceAccess"
       },
       "Session": {
         "properties": {

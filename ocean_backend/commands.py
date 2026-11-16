@@ -1,17 +1,30 @@
 from uuid import uuid4
 
 from .core import AUTHORITY_LOCK, Problem, overlaps
+from .access import require_path, inside
 
 FILES = ("file.write", "file.mkdir", "file.rename", "file.remove")
-PROJECT_ACCESS = """SELECT p.*, CASE WHEN p.owner_id=%s THEN 'owner' ELSE m.role END AS role
-    FROM projects p LEFT JOIN project_members m ON m.project_id=p.id AND m.user_id=%s"""
+PROJECT_ACCESS = """WITH access_actor AS (SELECT %s::uuid AS id)
+    SELECT p.*, CASE WHEN p.owner_id=a.id THEN 'owner'
+        WHEN m.role='editor' OR r.editor THEN 'editor' ELSE 'reader' END AS role,
+    CASE WHEN p.owner_id=a.id THEN '[{"kind":"project","path":"","role":"owner"}]'::jsonb
+        ELSE CASE WHEN m.role IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(
+            jsonb_build_object('kind','project','path','','role',m.role)) END
+            || coalesce(r.access,'[]'::jsonb) END AS access
+    FROM projects p CROSS JOIN access_actor a
+    LEFT JOIN project_members m ON m.project_id=p.id AND m.user_id=a.id
+    LEFT JOIN LATERAL (SELECT bool_or(role='editor') AS editor,
+        jsonb_agg(jsonb_build_object('kind',target_kind,'path',path,'role',role)
+            ORDER BY path,target_kind) AS access
+        FROM resource_shares WHERE project_id=p.id AND user_id=a.id) r ON true"""
+PROJECT_VISIBLE = "(p.owner_id=a.id OR m.role IS NOT NULL OR r.access IS NOT NULL)"
 
 
 def accessible_project(db, actor, project_id, *, lock=False, roles=None):
     if lock:
         db.execute("SELECT id FROM projects WHERE id=%s FOR UPDATE", (project_id,))
-    query = PROJECT_ACCESS + " WHERE p.id=%s AND (p.owner_id=%s OR m.role IS NOT NULL)"
-    row = db.execute(query, (actor, actor, project_id, actor)).fetchone()
+    query = PROJECT_ACCESS + " WHERE p.id=%s AND " + PROJECT_VISIBLE
+    row = db.execute(query, (actor, project_id)).fetchone()
     if not row:
         raise Problem("NotFound", 404)
     if roles and row["role"] not in roles:
@@ -20,12 +33,13 @@ def accessible_project(db, actor, project_id, *, lock=False, roles=None):
 
 
 def accessible_session(db, actor, session_id):
-    row = db.execute("""SELECT s.* FROM sessions s JOIN projects p ON p.id=s.project_id
-        LEFT JOIN project_members m ON m.project_id=p.id AND m.user_id=%s
-        WHERE s.id=%s AND (p.owner_id=%s OR (m.role IS NOT NULL AND s.harness_version='test-v1'))""",
-        (actor, session_id, actor)).fetchone()
+    row = db.execute("SELECT * FROM sessions WHERE id=%s", (session_id,)).fetchone()
     if not row:
         raise Problem("NotFound", 404)
+    project = accessible_project(db, actor, row["project_id"])
+    if project["role"] != "owner" and row["harness_version"] != "test-v1":
+        raise Problem("NotFound", 404)
+    require_path(project, row["scope"], directory=True)
     return row
 
 
@@ -86,6 +100,14 @@ def submit(db, settings, actor, key, kind, inputs, *, trace, project_id=None, se
             project_id = session["project_id"]
         if kind != "project.create":
             project = accessible_project(db, actor, project_id, lock=True, roles={"owner", "editor"})
+            path = session["scope"] if session else inputs.get("path")
+            if path is not None:
+                require_path(project, path, write=True, directory=kind.startswith("session."))
+            if kind in {"file.mkdir", "file.remove", "file.rename"}:
+                require_path(project, path.rpartition('/')[0], write=True, directory=True)
+            if kind == "file.rename":
+                require_path(project, inputs["target"], write=True)
+                require_path(project, inputs["target"].rpartition('/')[0], write=True, directory=True)
             if kind == "session.launch" and inputs.get("agent_type", "ocean-test") != "ocean-test":
                 if project["role"] != "owner":
                     raise Problem("Forbidden", 403)
@@ -95,6 +117,15 @@ def submit(db, settings, actor, key, kind, inputs, *, trace, project_id=None, se
             if previous["fingerprint"] != fingerprint:
                 raise Problem("IdempotencyConflict")
             return previous["id"]
+        if kind in {"file.remove", "file.rename"}:
+            # Shared path ACLs must not silently move to a different object.
+            roots = db.execute("""SELECT path FROM resource_shares WHERE project_id=%s
+                UNION SELECT path FROM project_invites WHERE project_id=%s AND target_kind<>'project'
+                AND NOT revoked AND accepted_by IS NULL AND expires_at>clock_timestamp()""",
+                (project_id, project_id))
+            if any(inside(row["path"], path) or kind == "file.rename" and inside(row["path"], inputs["target"])
+                   for row in roots):
+                raise Problem("SharedResourceLocked")
         if not authority_ready(db, settings.timing):
             raise Problem("OrchestrationUnavailable", 503)
         scope = inputs.get("path")

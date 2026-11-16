@@ -19,7 +19,9 @@ from fastapi.staticfiles import StaticFiles
 
 from .auth import authenticate, login, logout, register
 from . import agent_settings, sharing
-from .commands import PROJECT_ACCESS, accessible_project, accessible_session, authority_ready, submit
+from .commands import PROJECT_ACCESS, PROJECT_VISIBLE, accessible_project, accessible_session, authority_ready, submit
+from .access import require_path, permits, SESSION_SCOPE_SQL
+from psycopg.types.json import Jsonb
 from .config import Settings
 from .core import Problem, connect, path_parts
 from .rpc import Rejected, Uncertain, client, storage_envelope
@@ -135,6 +137,12 @@ class Error(BaseModel):
     operation_id: UUID | None = None
 
 
+class ResourceAccess(BaseModel):
+    kind: Literal["project", "directory", "file"]
+    path: str
+    role: Literal["owner", "reader", "editor"]
+
+
 class Project(BaseModel):
     id: UUID
     name: str
@@ -142,6 +150,7 @@ class Project(BaseModel):
     status: str
     storage_id: str
     role: Literal["owner", "reader", "editor"]
+    access: list[ResourceAccess]
 
 
 class MemberPermission(Input):
@@ -150,6 +159,8 @@ class MemberPermission(Input):
 
 class CreateInvitation(MemberPermission):
     ttl_hours: int = Field(default=24, ge=1, le=168)
+    target_kind: Literal["project", "directory", "file"] = "project"
+    path: PathString = ""
 
 
 class AcceptInvitation(Input):
@@ -160,6 +171,8 @@ class Invitation(BaseModel):
     id: UUID
     role: MemberRole
     expires_at: datetime
+    target_kind: Literal["project", "directory", "file"] = "project"
+    path: str = ""
 
 
 class IssuedInvitation(Invitation):
@@ -169,6 +182,8 @@ class IssuedInvitation(Invitation):
 class AcceptedInvitation(BaseModel):
     project_id: UUID
     role: MemberRole
+    target_kind: Literal["project", "directory", "file"] = "project"
+    path: str = ""
 
 
 class Member(BaseModel):
@@ -176,6 +191,9 @@ class Member(BaseModel):
     role: MemberRole
     joined_at: datetime
     username: str | None
+    user_id: UUID
+    target_kind: Literal["project", "directory", "file"]
+    path: str
 
 
 class Session(BaseModel):
@@ -417,9 +435,9 @@ def create_app(settings=None, verifier=None):
     @app.get(prefix + "/projects", response_model=Page[Project])
     def list_projects(limit: Limit = 50, cursor: UUID | None = None, user=Depends(actor), db=Depends(database)):
         actor_id = user["id"]
-        rows = db.execute(PROJECT_ACCESS + """ WHERE (p.owner_id=%s OR m.role IS NOT NULL)
+        rows = db.execute(PROJECT_ACCESS + " WHERE " + PROJECT_VISIBLE + """
             AND (%s::uuid IS NULL OR p.id>%s) ORDER BY p.id LIMIT %s""",
-            (actor_id, actor_id, actor_id, cursor, cursor, limit + 1)).fetchall()
+            (actor_id, cursor, cursor, limit + 1)).fetchall()
         return page(rows, limit)
 
     @app.get(prefix + "/projects/{project_id}", response_model=Project)
@@ -427,21 +445,30 @@ def create_app(settings=None, verifier=None):
         return accessible_project(db, user["id"], project_id)
 
     @app.post(prefix + "/projects/{project_id}/invites", status_code=201, response_model=IssuedInvitation)
-    def create_invitation(project_id: UUID, body: CreateInvitation, key: IdempotencyKey,
+    def create_invitation(project_id: UUID, body: CreateInvitation, key: IdempotencyKey, request: Request,
                           user=Depends(actor), db=Depends(database)):
-        return sharing.create_invite(db, settings.secrets, user["id"], project_id, key, body.role, body.ttl_hours)
+        path_parts(body.path, root=body.target_kind == "project")
+        if (body.target_kind == "project") != (body.path == ""):
+            raise Problem("InvalidPath", 422)
+        def validate():
+            if body.target_kind != "project":
+                stat = read_file(db, user, project_id, body.path, "file.stat", request.state.trace_id)
+                if stat["type"] != body.target_kind:
+                    raise Problem("InvalidPath", 422)
+        return sharing.create_invite(db, settings.secrets, user["id"], project_id, key, body.role,
+                                     body.ttl_hours, body.target_kind, body.path, validate)
 
     @app.get(prefix + "/projects/{project_id}/invites", response_model=Page[Invitation])
     def invitations(project_id: UUID, limit: Limit = 50, cursor: UUID | None = None,
                     user=Depends(actor), db=Depends(database)):
         accessible_project(db, user["id"], project_id, roles={"owner"})
-        rows = db.execute("""SELECT id,role,expires_at FROM project_invites WHERE project_id=%s AND NOT revoked
+        rows = db.execute("""SELECT id,role,expires_at,target_kind,path FROM project_invites WHERE project_id=%s AND NOT revoked
             AND accepted_by IS NULL AND expires_at > clock_timestamp()
             AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT %s""",
             (project_id, cursor, cursor, limit + 1)).fetchall()
         return page(rows, limit)
 
-    @app.post(prefix + "/project-invites/accept", response_model=AcceptedInvitation)
+    @app.post(prefix + "/project-invites/accept", response_model=AcceptedInvitation, response_model_exclude_defaults=True)
     def accept_invitation(body: AcceptInvitation, key: IdempotencyKey, user=Depends(actor), db=Depends(database)):
         return sharing.accept_invite(db, settings.secrets, user["id"], key, body.token)
 
@@ -454,10 +481,13 @@ def create_app(settings=None, verifier=None):
     def members(project_id: UUID, limit: Limit = 50, cursor: UUID | None = None,
                 user=Depends(actor), db=Depends(database)):
         accessible_project(db, user["id"], project_id, roles={"owner"})
-        rows = db.execute("""SELECT m.user_id AS id,m.role,m.joined_at,c.username FROM project_members m
-            LEFT JOIN local_credentials c ON c.user_id=m.user_id WHERE m.project_id=%s
-            AND (%s::uuid IS NULL OR m.user_id>%s) ORDER BY m.user_id LIMIT %s""",
-            (project_id, cursor, cursor, limit + 1)).fetchall()
+        rows = db.execute("""SELECT m.*,c.username FROM (
+            SELECT user_id AS id,user_id,role,joined_at,'project' AS target_kind,'' AS path
+                FROM project_members WHERE project_id=%s
+            UNION ALL SELECT id,user_id,role,joined_at,target_kind,path FROM resource_shares WHERE project_id=%s
+            ) m LEFT JOIN local_credentials c ON c.user_id=m.user_id
+            WHERE (%s::uuid IS NULL OR m.id>%s) ORDER BY m.id LIMIT %s""",
+            (project_id, project_id, cursor, cursor, limit + 1)).fetchall()
         return page(rows, limit)
 
     @app.put(prefix + "/projects/{project_id}/members/{member_id}", status_code=204)
@@ -473,14 +503,20 @@ def create_app(settings=None, verifier=None):
     def read_file(db, user, project_id, path, method, trace):
         path_parts(path, root=method in {"file.list", "file.stat"})
         row = accessible_project(db, user["id"], project_id)
+        require_path(row, path, ancestors=method in {"file.list", "file.stat"},
+                     directory=method == "file.list")
         if row["status"] != "Ready":
             raise Problem("ProjectNotReady")
         storage = db.execute("SELECT * FROM storages WHERE id=%s", (row["storage_id"],)).fetchone()
         if not storage["enabled"]:
             raise Problem("StorageUnavailable", 503)
         try:
-            return client(settings, storage, "storage").call(storage_envelope(
+            result = client(settings, storage, "storage").call(storage_envelope(
                 method, {"project_id": str(project_id), "path": path}, uuid4(), trace))
+            if method == "file.list":
+                result = {**result, "entries": [name for name in result["entries"]
+                    if permits(row, (path + "/" if path else "") + name, ancestors=True)]}
+            return result
         except Rejected as error:
             if error.code == "NotFound":
                 raise Problem("NotFound", 404) from None
@@ -563,10 +599,11 @@ def create_app(settings=None, verifier=None):
         project = accessible_project(db, user["id"], project_id)
         if path is not None:
             path_parts(path, root=True)
+            require_path(project, path, directory=True)
         rows = db.execute("""SELECT * FROM sessions WHERE project_id=%s AND
             (%s::uuid IS NULL OR id>%s) AND (%s::text IS NULL OR scope=%s)
-            AND (%s OR harness_version='test-v1') ORDER BY id LIMIT %s""",
-            (project_id, cursor, cursor, path, path, project["role"] == "owner", limit + 1)).fetchall()
+            AND (%s OR harness_version='test-v1') AND """ + SESSION_SCOPE_SQL + " ORDER BY id LIMIT %s",
+            (project_id, cursor, cursor, path, path, project["role"] == "owner", Jsonb(project["access"]), limit + 1)).fetchall()
         return page([session_view(row) for row in rows], limit)
 
     @app.get(prefix + "/sessions/{session_id}", response_model=Session)
@@ -601,14 +638,18 @@ def create_app(settings=None, verifier=None):
 
     @app.get(prefix + "/operations/{operation_id}", response_model=Operation)
     def operation(operation_id: UUID, user=Depends(actor), db=Depends(database)):
-        row = db.execute("""SELECT o.id,o.trace_id,o.project_id,o.session_id,o.kind,o.status,o.stage,
-            o.outcome_known,o.result,o.error_code FROM operations o JOIN projects p ON p.id=o.project_id
-            LEFT JOIN project_members m ON m.project_id=p.id AND m.user_id=%s
-            WHERE o.id=%s AND o.kind<>'session.renew'
-            AND (p.owner_id=%s OR (m.role IS NOT NULL AND o.actor_id=%s))""",
-            (user["id"], operation_id, user["id"], user["id"])).fetchone()
+        row = db.execute("""SELECT id,trace_id,project_id,session_id,kind,status,stage,
+            outcome_known,result,error_code,actor_id,scope,target FROM operations
+            WHERE id=%s AND kind<>'session.renew'""", (operation_id,)).fetchone()
         if not row:
             raise Problem("NotFound", 404)
+        project = accessible_project(db, user["id"], row["project_id"])
+        if project["role"] != "owner":
+            if row["actor_id"] != user["id"] or row["scope"] is None:
+                raise Problem("NotFound", 404)
+            require_path(project, row["scope"])
+            if row["target"] is not None:
+                require_path(project, row["target"])
         if row["error_code"]:
             row["error"] = error_payload(row["error_code"], row["trace_id"], operation_id)
         return row
