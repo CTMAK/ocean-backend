@@ -1,10 +1,10 @@
-# Подготовленная выкладка общего файлового API — 16.11.2026
+# Выкладка общего файлового API — 16.11.2026
 
-**Статус: проверено на изолированном стенде, основной стенд не переключён.**
-Frontend restart требует подтверждения пользователя. В момент подготовки в
-production был один Running/Saving session. Storage restart отзывает grants;
-сначала нужно согласовать окно и завершить активные сессии через Ocean.
-Подготовленный Storage installer отказывается при действующих grants.
+**Статус: выложено на основной стенд с подтверждения пользователя.**
+Одна активная terminal-v1 сессия штатно остановлена авторизованным Backend API;
+подтверждены Stopped, writers_stopped=true и fenced=true. Native state сохранён
+на Node. Затем приостановлены Backend API/worker, обновлён Storage, запущены
+новые Backend API/worker и переключён Frontend. Node и Caddy не перезапускались.
 
 ## Подготовленные версии
 
@@ -14,7 +14,7 @@ production был один Running/Saving session. Storage restart отзыва�
 | https://github.com/CTMAK/ocean-backend | main | daaf84d61546c53edd9247ba0cf95a055e6fb78e |
 | https://github.com/CTMAK/ocean-frontend-site | ocean-frontend-update | bb56b58377fe93c35fa260f6471da12ecd0a1a7a |
 
-Пакеты уже загружены; установщики подготовлены, но не запускались:
+Пакеты загружены и установлены; SHA-256 проверены перед запуском:
 
 - Storage .90: `/home/deploy/ocean-storage-file-changes.tar`, SHA-256
   `461f018680f459133bbc53debd5b42b8facef7be89860245331f96b7969c5884`;
@@ -28,9 +28,9 @@ production был один Running/Saving session. Storage restart отзыва�
 
 Backend и Storage установщики также сохранены в соответствующих репозиториях
 как `deploy/install-file-changes.py`, Frontend — `deploy/install-release.py`.
-Синтаксис проверен; сами installers на production ещё не выполнялись.
+Установщики выполнены на основном стенде; readiness прошёл.
 
-## Порядок после подтверждения
+## Выполненный порядок после подтверждения
 
 1. Завершить active sessions/grants штатно. На .93 приостановить API/worker,
    чтобы во время окна не появлялись новые grants.
@@ -52,7 +52,8 @@ Backend и Storage установщики также сохранены в со�
 не выполняется. Source rollback сам по себе не является data restore.
 
 HTTPS Caddy и production Frontend→Backend URL не меняются. Node перезапускать
-не требуется. Действующий фронтенд до переключения: release `20261116-b207bf04`.
+не требуется. Предыдущий фронтенд сохранён: release `20261116-b207bf04`.
+Текущий release: `20261116-bb56b583`.
 
 ## Проверки и границы
 
@@ -66,3 +67,21 @@ runtime token files удалены. Изолированные datasets/PG schem
 
 [Контракт API и архитектурное требование к будущему откату](file-changes.md).
 Rollback API/UI не реализован по решению пользователя.
+
+## Проверки после выкладки
+
+- Public Frontend `/documents` и Backend `/ready` вернули 200.
+- Все 12 сценариев `scripts/check-local-sync.cjs` прошли на
+  `https://public.ocean.rowolfs.ru`, без page errors. Сценарий создал собственный
+  проект тестового аккаунта, не изменял пользовательские проекты.
+- Ещё 4 API проверки через публичный Frontend proxy: совпадение metadata version
+  manifest/write event; delete event; идемпотентный snapshot с cursor; отказ 401
+  анонимному читателю feed.
+- Storage, executor, snapshot timer, Backend API/worker и Frontend активны.
+- PG dump и SQLite metadata backup имеют права 0600. Предыдущие исходники и
+  release сохранены установщиками. Браузерные дескрипторы проверялись в OPFS;
+  нативный Windows picker требует ручной проверки.
+
+Документационные коммиты после версий пакета не требуют перезапуска приложения.
+Пароли и bearer tokens в отчёт не включены; временный файл тестовых credentials
+удалён после проверок.
