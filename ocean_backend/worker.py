@@ -245,6 +245,11 @@ class Execution:
                     self.db.execute("UPDATE projects SET status='Ready',binding=%s WHERE id=%s",
                                     (Jsonb(binding), self.project["id"]))
                     self.done({"project_id": str(self.project["id"])})
+            elif kind == "snapshot.create":
+                result = self.rpc("snapshot", "storage", kind, self.data)
+                if not all(isinstance(result.get(role), str) for role in ("project", "state")):
+                    raise Recovery("SnapshotUnconfirmed")
+                self.done({"snapshot_id": self.data["snapshot_id"]})
             elif kind in FILES:
                 self.file_barrier(before_only=True)
                 writer = self.data.get("writer")
@@ -273,7 +278,9 @@ class Execution:
         except Recovery as error:
             self.failed(error.code, known=error.known)
         except Rejected as error:
-            if kind in FILES and error.code in KNOWN_FILE_FAILURES:
+            if kind == "snapshot.create" and error.code == "LockConflict":
+                self.failed(error.code, recovery=False, known=True)
+            elif kind in FILES and error.code in KNOWN_FILE_FAILURES:
                 self.failed(error.code, recovery=False, known=True)
             elif kind == "session.launch" and error.code in {"NotFound", "InvalidPath", "NotDirectory", "InvalidScope"}:
                 step = self.db.execute("SELECT attempts,status FROM rpc_steps WHERE operation_id=%s AND name='grant'",

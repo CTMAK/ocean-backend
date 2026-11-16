@@ -125,6 +125,46 @@ class Turn(Input):
     text: str = Field(min_length=1, max_length=4096)
 
 
+class ManifestEntry(BaseModel):
+    path: str
+    kind: Literal["file", "directory"]
+    size: int
+    version: str
+
+
+class FileManifest(BaseModel):
+    cursor: int
+    entries: list[ManifestEntry]
+
+
+class ChangeEvent(BaseModel):
+    seq: int
+    action: Literal["write", "mkdir", "remove", "rename", "chmod", "utimens", "reset"]
+    path: str | None = None
+    target: str | None = None
+    revision: Revision | None = None
+    source: Literal["backend", "agent"] | None = None
+
+
+class FileChanges(BaseModel):
+    cursor: int
+    head: int
+    reset: bool
+    has_more: bool
+    changes: list[ChangeEvent]
+
+
+class SnapshotInfo(BaseModel):
+    id: UUID
+    cursor: int
+    created_at: float
+
+
+class Snapshots(BaseModel):
+    head: int
+    snapshots: list[SnapshotInfo]
+
+
 class Accepted(BaseModel):
     operation_id: UUID
     status_url: str
@@ -529,6 +569,74 @@ def create_app(settings=None, verifier=None):
             raise Problem("StorageRejected", 502) from None
         except Uncertain:
             raise Problem("StorageUnavailable", 503) from None
+
+    def file_state(db, user, project_id, method, data, trace, owner=False):
+        project = accessible_project(db, user["id"], project_id, roles={"owner"} if owner else None)
+        if project["status"] != "Ready":
+            raise Problem("ProjectNotReady")
+        storage = db.execute("SELECT * FROM storages WHERE id=%s", (project["storage_id"],)).fetchone()
+        if not storage["enabled"]:
+            raise Problem("StorageUnavailable", 503)
+        try:
+            result = client(settings, storage, "storage").call(storage_envelope(
+                method, {"project_id": str(project_id), **data}, uuid4(), trace))
+        except Rejected as error:
+            if error.code == "NotFound":
+                raise Problem("FileChangesUnavailable", 503) from None
+            if error.code == "ManifestTooLarge":
+                raise Problem("ManifestTooLarge", 413) from None
+            raise Problem("StorageRejected", 502) from None
+        except Uncertain:
+            raise Problem("StorageUnavailable", 503) from None
+        return project, result
+
+    @app.get(prefix + "/projects/{project_id}/files/manifest", response_model=FileManifest)
+    def file_manifest(project_id: UUID, request: Request, user=Depends(actor), db=Depends(database)):
+        project, result = file_state(db, user, project_id, "files.manifest", {}, request.state.trace_id)
+        return {**result, "entries": [entry for entry in result["entries"]
+            if ".agents" not in entry["path"].split("/") and permits(project, entry["path"],
+                directory=entry["kind"] == "directory", ancestors=True)]}
+
+    @app.get(prefix + "/projects/{project_id}/files/changes", response_model=FileChanges,
+             response_model_exclude_none=True)
+    def file_changes(project_id: UUID, request: Request, after: Annotated[int, Query(ge=0)] = 0,
+                     limit: Annotated[int, Query(ge=1, le=1000)] = 200,
+                     user=Depends(actor), db=Depends(database)):
+        project, result = file_state(db, user, project_id, "changes.read",
+            {"after": after, "limit": limit}, request.state.trace_id)
+        selected = []
+        for event in result["changes"]:
+            action, path = event["action"], event.get("path", "")
+            if ".agents" in path.split("/"):
+                continue
+            if action == "reset":
+                selected.append({"seq": event["seq"], "action": "reset"})
+                continue
+            visible = permits(project, path)
+            if action == "rename":
+                target = event["target"]
+                target_visible = ".agents" not in target.split("/") and permits(project, target)
+                if visible and target_visible:
+                    selected.append(event)
+                elif visible:
+                    selected.append({"seq": event["seq"], "action": "remove", "path": path})
+                elif target_visible or permits(project, path, ancestors=True) or permits(project, target, ancestors=True):
+                    selected.append({"seq": event["seq"], "action": "reset"})
+            elif visible:
+                selected.append(event)
+            elif action == "remove" and permits(project, path, ancestors=True):
+                selected.append({"seq": event["seq"], "action": "reset"})
+        # Advance the unfiltered cursor even if every event in a page is hidden.
+        return {**result, "changes": selected}
+
+    @app.get(prefix + "/projects/{project_id}/snapshots", response_model=Snapshots)
+    def snapshots(project_id: UUID, request: Request, user=Depends(actor), db=Depends(database)):
+        return file_state(db, user, project_id, "snapshot.list", {}, request.state.trace_id, owner=True)[1]
+
+    @app.post(prefix + "/projects/{project_id}/snapshots", status_code=202, response_model=Accepted)
+    def snapshot(project_id: UUID, key: IdempotencyKey, request: Request, response: Response,
+                 user=Depends(actor), db=Depends(database)):
+        return accept(request, response, db, user, key, "snapshot.create", {}, project_id=project_id)
 
     @app.get(prefix + "/projects/{project_id}/files", response_model=Entries)
     def list_files(project_id: UUID, request: Request, path: PathString = "",

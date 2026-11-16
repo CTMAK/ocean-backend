@@ -103,6 +103,8 @@ def submit(db, settings, actor, key, kind, inputs, *, trace, project_id=None, se
             project_id = session["project_id"]
         if kind != "project.create":
             project = accessible_project(db, actor, project_id, lock=True, roles={"owner", "editor"})
+            if kind == "snapshot.create" and project["role"] != "owner":
+                raise Problem("Forbidden", 403)
             path = session["scope"] if session else inputs.get("path")
             if path is not None:
                 require_path(project, path, write=True, directory=kind.startswith("session."))
@@ -151,6 +153,8 @@ def submit(db, settings, actor, key, kind, inputs, *, trace, project_id=None, se
             if session:
                 session = accessible_session(db, actor, session_id)
                 scope = session["scope"]
+            if kind == "snapshot.create":
+                inputs = {"project_id": str(project_id), "snapshot_id": str(uuid4())}
             if kind in {"session.launch", "session.resume"}:
                 native_resume = bool(session and session['harness_version']=='chat-v1')
                 if session and session['harness_version']=='terminal-v1':
