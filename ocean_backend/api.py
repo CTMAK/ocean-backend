@@ -144,6 +144,9 @@ class ChangeEvent(BaseModel):
     target: str | None = None
     revision: Revision | None = None
     source: Literal["backend", "agent"] | None = None
+    version: str | None = None
+    kind: Literal["file", "directory"] | None = None
+    size: int | None = None
 
 
 class FileChanges(BaseModel):
