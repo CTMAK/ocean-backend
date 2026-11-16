@@ -83,3 +83,22 @@ def test_writer_binding_change_and_unknown_write_keep_barrier(lab):
     assert lab.complete(operation)['status'] == 'RecoveryRequired'
     assert lab.db.execute('SELECT 1 FROM directory_locks WHERE session_id=%s', (session,)).fetchone()
     assert lab.request('GET', f'/sessions/{session}').json()['status'] == 'RecoveryRequired'
+
+
+@pytest.mark.parametrize("advertised", ["cas-v1", None, "cas-v2", True, {"version": "cas-v1"}])
+def test_worker_inventory_discovers_live_writer_and_revokes_stale_support(lab, advertised):
+    from ocean_backend.reconciliation import worker_observation
+
+    original = lab.service.node
+    def node(method, envelope):
+        result = original(method, envelope)
+        if method == '/v1/inventory' and advertised is not None:
+            result['capabilities']['workspace_write'] = advertised
+        return result
+    lab.service.node = node
+    # A stale cached capability must disappear when the worker no longer advertises it.
+    lab.db.execute("UPDATE workers SET capabilities=capabilities||'{\"workspace_write\":\"cas-v1\"}'::jsonb")
+    worker_observation(lab.db, lab.settings, lab.service.factory)
+    worker = lab.db.execute('SELECT ready,capabilities FROM workers').fetchone()
+    assert worker['ready'] is True
+    assert worker['capabilities'].get('workspace_write') == ('cas-v1' if advertised == 'cas-v1' else None)

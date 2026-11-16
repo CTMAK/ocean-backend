@@ -115,6 +115,8 @@ def worker_observation(db, settings, factory):
             "capacity": {"max_sessions": capacity["max_sessions"]},
                              'terminal_agents': terminal_agents} if compatible else {}
         if compatible:
+            if capabilities.get('workspace_write') == 'cas-v1':
+                safe_capabilities['workspace_write'] = 'cas-v1'
             chat_agents = capabilities.get('chat_agents', {})
             safe_capabilities['chat_agents'] = {key: value for key, value in chat_agents.items()
                 if key in {'codex','claude','opencode'} and isinstance(value,str) and len(value)<=64} if isinstance(chat_agents,dict) else {}
