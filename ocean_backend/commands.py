@@ -1,7 +1,7 @@
 from uuid import uuid4
 
 from .core import AUTHORITY_LOCK, Problem, overlaps
-from .access import require_path, inside
+from .access import require_path, inside, permits
 
 FILES = ("file.write", "file.mkdir", "file.rename", "file.remove")
 PROJECT_ACCESS = """WITH access_actor AS (SELECT %s::uuid AS id)
@@ -33,11 +33,14 @@ def accessible_project(db, actor, project_id, *, lock=False, roles=None):
 
 
 def accessible_session(db, actor, session_id):
-    row = db.execute("SELECT * FROM sessions WHERE id=%s", (session_id,)).fetchone()
+    row = db.execute("""SELECT s.*,coalesce(s.created_by,p.owner_id) AS agent_owner_id
+        FROM sessions s JOIN projects p ON p.id=s.project_id WHERE s.id=%s""", (session_id,)).fetchone()
     if not row:
         raise Problem("NotFound", 404)
     project = accessible_project(db, actor, row["project_id"])
-    if project["role"] != "owner" and row["harness_version"] != "test-v1":
+    if (project["role"] != "owner" and row["harness_version"] != "test-v1"
+            and (row["harness_version"] not in {"chat-v1", "terminal-v1"}
+                 or not permits(project, row["scope"], write=True, directory=True))):
         raise Problem("NotFound", 404)
     require_path(project, row["scope"], directory=True)
     return row
@@ -108,9 +111,6 @@ def submit(db, settings, actor, key, kind, inputs, *, trace, project_id=None, se
             if kind == "file.rename":
                 require_path(project, inputs["target"], write=True)
                 require_path(project, inputs["target"].rpartition('/')[0], write=True, directory=True)
-            if kind == "session.launch" and inputs.get("agent_type", "ocean-test") != "ocean-test":
-                if project["role"] != "owner":
-                    raise Problem("Forbidden", 403)
         previous = db.execute("""SELECT id, fingerprint FROM operations
             WHERE actor_id=%s AND idem_scope=%s AND idem_key=%s""", (actor, domain, key)).fetchone()
         if previous:
@@ -158,7 +158,8 @@ def submit(db, settings, actor, key, kind, inputs, *, trace, project_id=None, se
                 if native_resume:
                     if session['status']!='Stopped' or not session['fenced']:
                         raise Problem('InvalidSessionState')
-                    inputs={**inputs,'agent_type':session['agent_type'],'interface':'chat','terminal_owner_id':str(actor)}
+                    inputs={**inputs,'agent_type':session['agent_type'],'interface':'chat',
+                            'terminal_owner_id':str(session['agent_owner_id'])}
                 elif session and (session["status"] != "Finished" or not session["generation"]):
                     raise Problem("InvalidSessionState")
                 locks = db.execute("SELECT scope FROM directory_locks WHERE project_id=%s", (project_id,))
@@ -194,11 +195,11 @@ def submit(db, settings, actor, key, kind, inputs, *, trace, project_id=None, se
                         # envelopes contain config contents; public sessions and logs do not.
                         inputs = {**inputs, 'terminal_owner_id': str(actor),
                                   'agent_config': config['content'] if config['configured'] else None}
-                    db.execute("""INSERT INTO sessions (id,project_id,worker_id,scope,native_id,status,title,agent_type,harness_version)
-                        VALUES (%s,%s,%s,%s,%s,'Launching',%s,%s,%s)""",
+                    db.execute("""INSERT INTO sessions (id,project_id,worker_id,scope,native_id,status,title,agent_type,harness_version,created_by)
+                        VALUES (%s,%s,%s,%s,%s,'Launching',%s,%s,%s,%s)""",
                         (session_id, project_id, reservation[0], scope, str(session_id),
                          inputs.get('title', 'Новая сессия'), agent,
-                         'test-v1' if agent == 'ocean-test' else 'chat-v1' if inputs.get('interface') == 'chat' else 'terminal-v1'))
+                         'test-v1' if agent == 'ocean-test' else 'chat-v1' if inputs.get('interface') == 'chat' else 'terminal-v1', actor))
                     if inputs.get('interface') == 'chat':
                         db.execute('INSERT INTO chat_streams(session_id) VALUES (%s)', (session_id,))
                 db.execute("INSERT INTO directory_locks (session_id,project_id,scope) VALUES (%s,%s,%s)",

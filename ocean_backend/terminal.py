@@ -10,7 +10,7 @@ import psycopg
 import anyio
 
 from .auth import authenticate
-from .commands import owned_session
+from .commands import accessible_session
 from .core import Problem, connect
 from .rpc import Rejected, Uncertain, node_envelope
 
@@ -20,7 +20,7 @@ MAX_FRAME = 16384
 def binding(settings, token, session_id, *, attached=False):
     with connect(settings.dsn) as db:
         actor = authenticate(db, token)
-        session = owned_session(db, actor['id'], session_id)
+        session = accessible_session(db, actor['id'], session_id)
         if session['harness_version'] != 'terminal-v1' or session['status'] not in {'Running', 'Exited'}:
             raise Problem('TerminalUnavailable')
         worker = db.execute('SELECT * FROM workers WHERE id=%s', (session['worker_id'],)).fetchone()

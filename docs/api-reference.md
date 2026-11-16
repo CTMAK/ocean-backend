@@ -38,7 +38,7 @@ Clerk/JWT не принимаются. Токены opaque, в PostgreSQL хра
 их ответы 202 не являются lifecycle operation polling.
 
 Списки проектов/сессий: `limit=1..100` (по умолчанию 50), cursor UUID из next_cursor;
-ответ `{items,next_cursor}`. Все ресурсы проверяются по владельцу; чужие UUID
+ответ `{items,next_cursor}`. Ресурсы проверяются по владельцу и выданным областям; чужие UUID
 не дают доступа. Ошибки содержат code/message/trace_id; X-Trace-Id дублирует ID.
 
 ## Проекты и файлы
@@ -181,4 +181,13 @@ RecoveryRequired и directory lock. На старом Node остаётся Dire
 
 Проверены 90 Backend/PostgreSQL тестов, включая новое направление записи,
 обе native interfaces, CAS, lost ACK, идемпотентность и прежнюю блокировку
-для Node без capability. Изменение HTTP OpenAPI не требуется.
+для Node без capability. Изменение HTTP OpenAPI для файловой записи не требуется.
+
+## Редакторы и общие агенты
+
+Нативные сессии входят в доступ редактора проекта/папки: история, сообщения,
+вложения, вопросы, stop/resume и terminal WSS. Корень сессии должен входить
+в область editor; доступ к файлу и reader не открывают агента. Session дополнен
+created_by/can_manage_account. Новая сессия берёт профиль запускающего,
+resume сохраняет профиль создателя. Auth control остаётся личным.
+Полный контракт: [совместный доступ](project-sharing.md#общие-сессии-редакторов).

@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import psycopg
 
 from .auth import authenticate
-from .commands import owned_session
+from .commands import accessible_session
 from .core import Problem, connect
 from .rpc import Rejected, Uncertain, client, node_envelope
 from .terminal import valid_origin
@@ -57,7 +57,7 @@ class Control(Input):
 
 
 def session_for_chat(db, owner, session_id, *, live=False):
-    session = owned_session(db, owner, session_id)
+    session = accessible_session(db, owner, session_id)
     if session['harness_version'] != 'chat-v1':
         raise Problem('UseTechnicalTerminal',409)
     if live and session['status'] != 'Running':
@@ -85,9 +85,10 @@ def add_event(db, settings, session, event, source=None):
                   updated_at=clock_timestamp() WHERE session_id=%s''',(sequence,source,session))
 
 
-def public_events(db, settings, session, after, limit):
+def public_events(db, settings, session, after, limit, *, auth_visible=True):
     rows = db.execute('''SELECT sequence,event_secret,created_at FROM chat_events WHERE session_id=%s
-                         AND sequence>%s ORDER BY sequence LIMIT %s''',(session,after,limit)).fetchall()
+                         AND sequence>%s AND (%s OR kind<>'auth') ORDER BY sequence LIMIT %s''',
+                      (session,after,auth_visible,limit)).fetchall()
     return [{'sequence':row['sequence'],'created_at':row['created_at'].isoformat(),
              **settings.secrets.decrypt(event_label(session,row['sequence']),row['event_secret'])} for row in rows]
 
@@ -170,18 +171,22 @@ def submit(db, settings, owner, session_id, id, body):
             if not row:
                 raise Problem('AttachmentNotFound',404)
             attachments.append({**row,'id':str(row['id'])})
-        db.execute('''INSERT INTO chat_turns(session_id,id,fingerprint,body_secret) VALUES (%s,%s,%s,%s)''',
-                   (session_id,id,fingerprint,settings.secrets.encrypt(f'{session_id}/turn/{id}',payload)))
+        db.execute('''INSERT INTO chat_turns(session_id,id,fingerprint,body_secret,actor_id) VALUES (%s,%s,%s,%s,%s)''',
+                   (session_id,id,fingerprint,settings.secrets.encrypt(f'{session_id}/turn/{id}',payload),owner))
         if db.execute('SELECT count(*) AS count FROM chat_turns WHERE session_id=%s',(session_id,)).fetchone()['count']==1:
             title=' '.join(''.join(c if ord(c)>=32 else ' ' for c in body.text).split())[:100] or 'Вложения · '+attachments[0]['filename'][:80]
             db.execute('UPDATE sessions SET title=%s WHERE id=%s',(title,session_id))
+        name=db.execute('SELECT username FROM local_credentials WHERE user_id=%s',(owner,)).fetchone()
         add_event(db,settings,session_id,{'kind':'user','turn_id':str(id),'item_id':str(id),
-                                       'text':body.text,'data':{'attachments':attachments,**({'model':body.model} if body.model else {})}})
+            'text':body.text,'data':{'actor_id':str(owner),'actor_name':name['username'] if name else None,
+                                   'attachments':attachments,**({'model':body.model} if body.model else {})}})
     return {'id':id,'status':'Queued'}
 
 
 def control(db, settings, owner, session_id, body, factory):
     session=session_for_chat(db,owner,session_id,live=True)
+    if body.action in {'auth_start','auth_cancel','auth_code'} and session['agent_owner_id'] != owner:
+        raise Problem('Forbidden',403)
     payload={}
     if body.code is not None and (body.action!='auth_code' or any(ord(c)<32 or ord(c)>126 for c in body.code)):
         raise Problem('InvalidChatControl',422)
@@ -277,12 +282,12 @@ def ingest(db, settings, session, result):
                 db.execute('UPDATE chat_turns SET status=%s WHERE session_id=%s AND id=%s',(state,session['id'],turn))
             if event['kind']=='auth' and event['data'].get('logged_in') is True:
                 if session['agent_type']=='claude' and event['data'].get('account_type')=='claudeai':
-                    agent_settings.claude_account(db,settings,session['owner_id'])
+                    agent_settings.claude_account(db,settings,session['agent_owner_id'])
                 if session['agent_type']=='opencode' and event['data'].get('account_model'):
-                    agent_settings.opencode_account(db,settings,session['owner_id'],event['data']['account_model'])
+                    agent_settings.opencode_account(db,settings,session['agent_owner_id'],event['data']['account_model'])
                 db.execute('''INSERT INTO agent_connections(user_id,agent_type,connected) VALUES (%s,%s,true)
                     ON CONFLICT(user_id,agent_type) DO UPDATE SET connected=true,updated_at=clock_timestamp()''',
-                    (session['owner_id'],session['agent_type']))
+                    (session['agent_owner_id'],session['agent_type']))
         alive=result.get('alive') is True
         db.execute('UPDATE chat_streams SET native_alive=%s,updated_at=clock_timestamp() WHERE session_id=%s',
                    (alive or result.get('has_more') is True,session['id']))
@@ -294,7 +299,7 @@ def ingest(db, settings, session, result):
 
 
 def tick(db, settings, factory):
-    sessions=db.execute('''SELECT s.*,p.owner_id,c.source_sequence FROM sessions s
+    sessions=db.execute('''SELECT s.*,coalesce(s.created_by,p.owner_id) AS agent_owner_id,c.source_sequence FROM sessions s
         JOIN projects p ON p.id=s.project_id JOIN chat_streams c ON c.session_id=s.id
         WHERE s.harness_version='chat-v1' AND (s.status IN ('Running','Exited') OR s.status='Stopped' AND c.native_alive)
         ORDER BY c.updated_at LIMIT 8''').fetchall()
@@ -329,7 +334,7 @@ async def socket(websocket, session_id, settings):
             session=session_for_chat(db,user['id'],session_id)
             stream=db.execute('SELECT * FROM chat_streams WHERE session_id=%s',(session_id,)).fetchone()
             turns=db.execute('SELECT id,status,error_code FROM chat_turns WHERE session_id=%s AND status=ANY(%s)',(session_id,list(ACTIVE))).fetchall()
-            return public_events(db,settings,session_id,after,64),session,stream,turns
+            return public_events(db,settings,session_id,after,64,auth_visible=session['agent_owner_id']==user['id']),session,stream,turns
     try:
         await websocket.accept()
         raw=await asyncio.wait_for(websocket.receive_text(),5)
@@ -393,8 +398,8 @@ def mount_routes(app, settings, actor, database):
     @app.get(prefix+'/sessions/{session_id}/chat/events')
     def events(session_id: UUID,after: Annotated[int,Query(ge=0)]=0,limit: Annotated[int,Query(ge=1,le=100)]=64,
                user=Depends(actor),db=Depends(database)):
-        session_for_chat(db,user['id'],session_id)
-        return {'items':public_events(db,settings,session_id,after,limit)}
+        session=session_for_chat(db,user['id'],session_id)
+        return {'items':public_events(db,settings,session_id,after,limit,auth_visible=session['agent_owner_id']==user['id'])}
 
     @app.put(prefix+'/sessions/{session_id}/chat/messages/{message_id}',status_code=202)
     def send(session_id: UUID,message_id: UUID,body: Message,user=Depends(actor),db=Depends(database)):

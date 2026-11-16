@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from .auth import authenticate, login, logout, register
 from . import agent_settings, sharing
 from .commands import PROJECT_ACCESS, PROJECT_VISIBLE, accessible_project, accessible_session, authority_ready, submit
-from .access import require_path, permits, SESSION_SCOPE_SQL
+from .access import require_path, permits, SESSION_SCOPE_SQL, EDITOR_SESSION_SCOPE_SQL
 from psycopg.types.json import Jsonb
 from .config import Settings
 from .core import Problem, connect, path_parts
@@ -218,6 +218,8 @@ class Session(BaseModel):
     fenced: bool
     observed_at: datetime | None
     observation_fresh: bool
+    created_by: UUID | None
+    can_manage_account: bool
 
 
 class Page[T](BaseModel):
@@ -354,9 +356,10 @@ def create_app(settings=None, verifier=None):
         response.headers["Location"] = location
         return Accepted(operation_id=op, status_url=location)
 
-    def session_view(row):
+    def session_view(row, actor_id):
         observed = row["observed_at"]
-        return {**row, "observation_fresh": observed is not None and
+        return {**row, "can_manage_account": row["agent_owner_id"] == actor_id,
+                "observation_fresh": observed is not None and
                 0 <= (datetime.now(UTC) - observed).total_seconds() <= settings.timing.observation_max_age}
 
     @app.get(prefix + "/auth/register", response_model=RegistrationState)
@@ -602,13 +605,14 @@ def create_app(settings=None, verifier=None):
             require_path(project, path, directory=True)
         rows = db.execute("""SELECT * FROM sessions WHERE project_id=%s AND
             (%s::uuid IS NULL OR id>%s) AND (%s::text IS NULL OR scope=%s)
-            AND (%s OR harness_version='test-v1') AND """ + SESSION_SCOPE_SQL + " ORDER BY id LIMIT %s",
-            (project_id, cursor, cursor, path, path, project["role"] == "owner", Jsonb(project["access"]), limit + 1)).fetchall()
-        return page([session_view(row) for row in rows], limit)
+            AND (%s OR harness_version='test-v1' OR (harness_version IN ('chat-v1','terminal-v1') AND """ + EDITOR_SESSION_SCOPE_SQL + ")) AND " + SESSION_SCOPE_SQL + " ORDER BY id LIMIT %s",
+            (project_id, cursor, cursor, path, path, project["role"] == "owner", Jsonb(project["access"]),
+             Jsonb(project["access"]), limit + 1)).fetchall()
+        return page([session_view({**row, "agent_owner_id": row["created_by"] or project["owner_id"]}, user["id"]) for row in rows], limit)
 
     @app.get(prefix + "/sessions/{session_id}", response_model=Session)
     def session(session_id: UUID, user=Depends(actor), db=Depends(database)):
-        return session_view(accessible_session(db, user["id"], session_id))
+        return session_view(accessible_session(db, user["id"], session_id), user["id"])
 
     @app.post(prefix + "/sessions/{session_id}/turns", status_code=202, response_model=Accepted)
     def turn(session_id: UUID, body: Turn, key: IdempotencyKey, request: Request, response: Response,

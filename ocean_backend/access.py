@@ -37,3 +37,6 @@ def require_path(project, path, **options):
 SESSION_SCOPE_SQL = """EXISTS (SELECT 1 FROM jsonb_array_elements(%s::jsonb) g
     WHERE g->>'kind'='project' OR (g->>'kind'='directory' AND
     (scope=g->>'path' OR starts_with(scope,(g->>'path')||'/'))))"""
+EDITOR_SESSION_SCOPE_SQL = """EXISTS (SELECT 1 FROM jsonb_array_elements(%s::jsonb) g
+    WHERE g->>'role'='editor' AND (g->>'kind'='project' OR (g->>'kind'='directory' AND
+    (scope=g->>'path' OR starts_with(scope,(g->>'path')||'/')))))"""

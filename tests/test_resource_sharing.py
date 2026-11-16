@@ -134,7 +134,7 @@ def test_invitation_validation_and_idempotency(shared):
     assert lab.request("POST", "/project-invites/accept", user="user_third", json=token).status_code == 404
 
 
-def test_scoped_session_pagination_and_native_owner_boundary(shared):
+def test_scoped_session_pagination_and_native_editor_access(shared):
     lab, project = shared
     grant(lab, project, role="editor")
     root = f"/projects/{project}"
@@ -146,13 +146,15 @@ def test_scoped_session_pagination_and_native_owner_boundary(shared):
             VALUES (%s,%s,'worker',%s,%s,'Stopped',%s)""", (identifier, project, scope, identifier, harness))
         ids.append(identifier)
     response = lab.request("GET", root + "/sessions?limit=1", user="user_other").json()
+    assert [s["id"] for s in response["items"]] == [ids[2]]
+    response = lab.request("GET", root + "/sessions?limit=1&cursor=" + response["next_cursor"], user="user_other").json()
     assert [s["id"] for s in response["items"]] == [ids[3]]
     response = lab.request("GET", root + "/sessions?limit=1&cursor=" + response["next_cursor"], user="user_other").json()
     assert [s["id"] for s in response["items"]] == [ids[4]] and response["next_cursor"] is None
-    for identifier in ids[:3]:
+    for identifier in ids[:2]:
         assert lab.request("GET", "/sessions/" + identifier, user="user_other").status_code == 404
     assert lab.request("POST", root + "/sessions", user="user_other",
-        json={"path": "team/docs", "agent_type": "codex", "interface": "chat"}).status_code == 403
+        json={"path": "team/docs", "agent_type": "codex", "interface": "chat"}).status_code == 202
     assert lab.request("POST", root + "/sessions", user="user_other", json={"path": "team/docss"}).status_code == 404
 
 

@@ -6853,6 +6853,22 @@
           "observation_fresh": {
             "type": "boolean",
             "title": "Observation Fresh"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "can_manage_account": {
+            "type": "boolean",
+            "title": "Can Manage Account"
           }
         },
         "type": "object",
@@ -6877,7 +6893,9 @@
           "cleanup_confirmed",
           "fenced",
           "observed_at",
-          "observation_fresh"
+          "observation_fresh",
+          "created_by",
+          "can_manage_account"
         ],
         "title": "Session"
       },
