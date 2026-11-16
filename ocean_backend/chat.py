@@ -24,6 +24,7 @@ from .core import Problem, connect
 from .rpc import Rejected, Uncertain, client, node_envelope
 from .terminal import valid_origin
 from . import agent_settings
+from .idle import ACTIVITY_EVENTS, touch
 
 MAX_ATTACHMENT = 8 * 1024 * 1024
 MEDIA_TYPES = {'image/png','image/jpeg','image/webp','image/gif','application/pdf',
@@ -65,6 +66,12 @@ def session_for_chat(db, owner, session_id, *, live=False):
     return session
 
 
+def locked_live_session(db, owner, session_id):
+    session = session_for_chat(db, owner, session_id)
+    db.execute('SELECT id FROM projects WHERE id=%s FOR UPDATE', (session['project_id'],))
+    return session_for_chat(db, owner, session_id, live=True)
+
+
 def event_label(session, sequence):
     return f'{session}/event/{sequence}'
 
@@ -83,6 +90,8 @@ def add_event(db, settings, session, event, source=None):
                   settings.secrets.encrypt(event_label(session,sequence),event)))
     db.execute('''UPDATE chat_streams SET local_sequence=%s,source_sequence=coalesce(%s,source_sequence),
                   updated_at=clock_timestamp() WHERE session_id=%s''',(sequence,source,session))
+    if event['kind'] in ACTIVITY_EVENTS:
+        touch(db, session)
 
 
 def public_events(db, settings, session, after, limit, *, auth_visible=True):
@@ -116,7 +125,7 @@ def upload(db, settings, owner, session_id, id, body):
         raise Problem('InvalidImage',422)
     checksum=hashlib.sha256(content).hexdigest()
     with db.transaction():
-        session_for_chat(db,owner,session_id,live=True)
+        locked_live_session(db,owner,session_id)
         db.execute('SELECT session_id FROM chat_streams WHERE session_id=%s FOR UPDATE',(session_id,))
         previous=db.execute('SELECT * FROM chat_attachments WHERE session_id=%s AND id=%s',(session_id,id)).fetchone()
         if previous:
@@ -140,6 +149,7 @@ def upload(db, settings, owner, session_id, id, body):
             Path(name).unlink(missing_ok=True)
         db.execute('''INSERT INTO chat_attachments(session_id,id,filename,media_type,size,checksum)
                       VALUES (%s,%s,%s,%s,%s,%s)''',(session_id,id,body.filename,body.media_type,len(content),checksum))
+        touch(db, session_id)
     return {'id':id,'filename':body.filename,'media_type':body.media_type,'size':len(content)}
 
 
@@ -156,7 +166,7 @@ def submit(db, settings, owner, session_id, id, body):
         payload['model']=body.model
     fingerprint=settings.secrets.fingerprint(payload)
     with db.transaction():
-        session_for_chat(db,owner,session_id,live=True)
+        locked_live_session(db,owner,session_id)
         db.execute('SELECT session_id FROM chat_streams WHERE session_id=%s FOR UPDATE',(session_id,))
         previous=db.execute('SELECT fingerprint,status FROM chat_turns WHERE session_id=%s AND id=%s',(session_id,id)).fetchone()
         if previous:
@@ -184,9 +194,11 @@ def submit(db, settings, owner, session_id, id, body):
 
 
 def control(db, settings, owner, session_id, body, factory):
-    session=session_for_chat(db,owner,session_id,live=True)
-    if body.action in {'auth_start','auth_cancel','auth_code'} and session['agent_owner_id'] != owner:
-        raise Problem('Forbidden',403)
+    with db.transaction():
+        session=locked_live_session(db,owner,session_id)
+        if body.action in {'auth_start','auth_cancel','auth_code'} and session['agent_owner_id'] != owner:
+            raise Problem('Forbidden',403)
+        touch(db, session_id)
     payload={}
     if body.code is not None and (body.action!='auth_code' or any(ord(c)<32 or ord(c)>126 for c in body.code)):
         raise Problem('InvalidChatControl',422)
@@ -328,10 +340,17 @@ async def socket(websocket, session_id, settings):
     if count>=32:
         await websocket.close(code=1013);return
     websocket.app.state.chat_connections=count+1
-    def read(token,after):
+    def read(token,after,mark_attached=False):
         with connect(settings.dsn) as db:
             user=authenticate(db,token)
             session=session_for_chat(db,user['id'],session_id)
+            if mark_attached:
+                with db.transaction():
+                    db.execute('SELECT id FROM projects WHERE id=%s FOR UPDATE', (session['project_id'],))
+                    session=session_for_chat(db,user['id'],session_id)
+                    db.execute('UPDATE sessions SET last_attached_at=clock_timestamp() WHERE id=%s',(session_id,))
+                    if session['status']=='Running':
+                        touch(db, session_id)
             stream=db.execute('SELECT * FROM chat_streams WHERE session_id=%s',(session_id,)).fetchone()
             turns=db.execute('SELECT id,status,error_code FROM chat_turns WHERE session_id=%s AND status=ANY(%s)',(session_id,list(ACTIVE))).fetchall()
             return public_events(db,settings,session_id,after,64,auth_visible=session['agent_owner_id']==user['id']),session,stream,turns
@@ -349,11 +368,9 @@ async def socket(websocket, session_id, settings):
         attached=False
         previous_state=None
         while True:
-            events,session,stream,turns=await asyncio.to_thread(read,token,after)
+            events,session,stream,turns=await asyncio.to_thread(read,token,after,not attached)
             if not attached:
                 await websocket.send_json({'type':'attached','session_id':str(session_id)})
-                with connect(settings.dsn) as db:
-                    db.execute('UPDATE sessions SET last_attached_at=clock_timestamp() WHERE id=%s',(session_id,))
                 attached=True
             for event in events:
                 await asyncio.wait_for(websocket.send_json({'type':'event','event':event}),5)

@@ -200,6 +200,7 @@ class Session(BaseModel):
     title: str
     created_at: datetime
     last_attached_at: datetime | None
+    last_activity_at: datetime
     stopped_at: datetime | None
     id: UUID
     project_id: UUID

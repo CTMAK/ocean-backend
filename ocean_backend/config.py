@@ -54,6 +54,7 @@ class Settings:
     agent_config_dir: Path | None = None
     attachment_dir: Path | None = None
     registration_enabled: bool = False
+    agent_idle_timeout: int = 300
 
     @classmethod
     def load(cls):
@@ -82,10 +83,13 @@ class Settings:
         agent_dir = Path(raw.get('agent_config_dir', '/var/lib/ocean-backend/agent-configs'))
         if not agent_dir.is_absolute():
             raise ValueError('Agent config directory must be absolute')
+        idle_timeout = raw.get('agent_idle_timeout', 300)
+        if type(idle_timeout) is not int or not 0 <= idle_timeout <= 86400:
+            raise ValueError('agent_idle_timeout must be seconds between 0 and 86400')
         attachment_dir = Path(raw.get('attachment_dir', '/var/lib/ocean-backend/chat-attachments'))
         if not attachment_dir.is_absolute():
             raise ValueError('Attachment directory must be absolute')
         return cls(os.environ["OCEAN_DATABASE_URL"],
                    Secrets(Path(os.environ["OCEAN_SECRET_KEY_FILE"]).read_bytes()),
                    origins, raw["tls"], quotas, Timing(**raw.get("timing", {})), ttl, agent_dir, attachment_dir,
-                   registration_enabled)
+                   registration_enabled, idle_timeout)

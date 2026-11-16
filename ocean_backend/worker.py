@@ -257,6 +257,8 @@ class Execution:
                     result = self.rpc("file_mutation", "node", "workspace.write", {
                         "path": writer["path"], "content": self.data["content"],
                         "expected_revision": self.data["expected_revision"]})
+                    from .idle import touch
+                    touch(self.db, self.session['id'])
                 else:
                     result = self.rpc("file_mutation", "storage", kind, self.data, retry=False)
                 if kind == "file.write" and not valid_revision(result.get("revision")):
@@ -329,6 +331,8 @@ def run(db, settings, stop, client_factory=client):
                 Execution(db, settings, row, client_factory).process()
             from .chat import tick
             tick(db, settings, client_factory)
+            from .idle import schedule_idle_stops
+            schedule_idle_stops(db, settings)
             if not row:
                 stop.wait(0.5)
     finally:

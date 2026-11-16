@@ -97,7 +97,7 @@ def launch(execution, restore):
     grant_available(execution, grant)
     require(execution.observe().get("state") == "Running" and time.time() < grant["expires_at"], "NodeNotRunning")
     with execution.db.transaction():
-        execution.change_session("status='Running', phase=%s, reason=NULL, observed_at=clock_timestamp()",
+        execution.change_session("status='Running', phase=%s, reason=NULL, observed_at=clock_timestamp(), last_activity_at=clock_timestamp()",
                                  "agent" if terminal else "browser")
         execution.done({"session_id": str(session["id"]), "epoch": grant["epoch"], "restored": restore})
 
@@ -226,7 +226,8 @@ def stop_terminal(execution):
     require(fenced.get('fenced') is True)
     with execution.db.transaction():
         execution.change_session("status='Stopped',writers_stopped=true,fenced=true,deadline=NULL,grant_secret=NULL,"
-                                 "stopped_at=clock_timestamp(),reason=NULL")
+                                 "stopped_at=clock_timestamp(),reason=%s",
+                                 'IdleTimeout' if execution.data.get('stop_reason') == 'IdleTimeout' else None)
         execution.db.execute('DELETE FROM directory_locks WHERE session_id=%s', (session['id'],))
         execution.db.execute('DELETE FROM reservations WHERE session_id=%s', (session['id'],))
         execution.done({'session_id': str(session['id']), 'stopped': True, 'fenced': True,

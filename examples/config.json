@@ -34,6 +34,7 @@
     ],
     "session_ttl": 43200
   },
+  "agent_idle_timeout": 300,
   "agent_config_dir": "/var/lib/ocean-backend/agent-configs",
   "attachment_dir": "/var/lib/ocean-backend/chat-attachments"
 }

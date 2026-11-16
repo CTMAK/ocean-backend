@@ -6742,6 +6742,11 @@
             ],
             "title": "Last Attached At"
           },
+          "last_activity_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Activity At"
+          },
           "stopped_at": {
             "anyOf": [
               {
@@ -6876,6 +6881,7 @@
           "title",
           "created_at",
           "last_attached_at",
+          "last_activity_at",
           "stopped_at",
           "id",
           "project_id",
