@@ -167,3 +167,18 @@ ready возвращает database/orchestration/dependencies; при него�
 `{kind,path,role}`. Участники и приглашения включают область; для изменения
 конкретного разрешения используйте его `id` из списка участников.
 Подробный контракт и ограничения: [совместный доступ](project-sharing.md).
+
+## Запись при Running native session
+
+Обычный PUT files/content сохраняет CAS. Если владелец папки — свежий Running
+native session на Node с capability workspace_write=cas-v1, Backend направляет
+запись через тот же scoped grant Node, с путём относительно корня сессии.
+Операция связывается с сессией, immutable grant/epoch сохраняются в её
+зашифрованном input. Повторы используют один RPC ID и Node journal.
+RevisionConflict оставляет агент работающим; неизвестный исход сохраняет
+RecoveryRequired и directory lock. На старом Node остаётся DirectoryLocked.
+Создание каталогов, удаление и переименование в активной папке не разрешены.
+
+Проверены 90 Backend/PostgreSQL тестов, включая новое направление записи,
+обе native interfaces, CAS, lost ACK, идемпотентность и прежнюю блокировку
+для Node без capability. Изменение HTTP OpenAPI не требуется.

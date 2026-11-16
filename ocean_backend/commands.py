@@ -230,12 +230,26 @@ def submit(db, settings, actor, key, kind, inputs, *, trace, project_id=None, se
                     db.execute("UPDATE sessions SET phase='closing', revision=revision+1 WHERE id=%s",
                                (session_id,))
             elif kind in FILES:
-                locks = db.execute("""SELECT l.scope,s.phase,s.status FROM directory_locks l
-                    JOIN sessions s ON s.id=l.session_id WHERE l.project_id=%s""", (project_id,))
-                if any((overlaps(scope, row["scope"]) or target is not None and overlaps(target, row["scope"]))
-                       and (kind != "file.write" or row["phase"] != "browser" or row["status"] != "Running")
-                       for row in locks):
-                    raise Problem("DirectoryLocked")
+                locks = db.execute("""SELECT l.scope,s.id,s.epoch,s.grant_id,s.harness_version,s.phase,s.status,
+                    w.capabilities,w.enabled,w.ready,w.observed_at > clock_timestamp() - %s * interval '1 second' AS fresh
+                    FROM directory_locks l JOIN sessions s ON s.id=l.session_id
+                    JOIN workers w ON w.id=s.worker_id WHERE l.project_id=%s""",
+                    (settings.timing.observation_max_age, project_id))
+                for row in locks:
+                    if not (overlaps(scope, row["scope"]) or target is not None and overlaps(target, row["scope"])):
+                        continue
+                    if kind != "file.write" or row["status"] != "Running":
+                        raise Problem("DirectoryLocked")
+                    if row["phase"] == "browser":
+                        continue
+                    if (row["phase"] != "agent" or row["harness_version"] not in {"chat-v1", "terminal-v1"}
+                            or row["capabilities"].get("workspace_write") != "cas-v1"
+                            or not all(row[key] for key in ("enabled", "ready", "fresh"))
+                            or scope == row["scope"] or not inside(scope, row["scope"])):
+                        raise Problem("DirectoryLocked")
+                    session_id = row["id"]
+                    inputs = {**inputs, "writer": {"epoch": row["epoch"], "grant_id": row["grant_id"],
+                              "path": scope[len(row["scope"]) + 1:] if row["scope"] else scope}}
                 pending = db.execute("""SELECT scope,target FROM operations WHERE project_id=%s
                     AND kind=ANY(%s) AND status='RecoveryRequired'""", (project_id, list(FILES)))
                 if any(overlaps(new, old) for row in pending for old in (row["scope"], row["target"])

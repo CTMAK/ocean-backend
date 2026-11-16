@@ -18,6 +18,7 @@ SAFE_REJECTIONS = {
     "NotDirectory", "NotFound", "NotFile", "OutcomeUnknown", "OperationConflict", "OperationFailed",
     "PreconditionRequired", "QuotaExceeded", "RevisionConflict", "SessionNotFound", "StaleGrant",
     "TooLarge", "WriterPhase", "EpochConflict", "ReconciliationRequired", "CapacityExceeded",
+    "WorkspaceWriteUnconfirmed", "FuseLost",
 }
 KNOWN_FILE_FAILURES = {"AlreadyExists", "Forbidden", "InvalidPath", "LockConflict", "NotDirectory",
                        "NotFound", "NotFile", "PreconditionRequired", "RevisionConflict", "TooLarge", "WriterPhase"}
@@ -246,7 +247,18 @@ class Execution:
                     self.done({"project_id": str(self.project["id"])})
             elif kind in FILES:
                 self.file_barrier(before_only=True)
-                result = self.rpc("file_mutation", "storage", kind, self.data, retry=False)
+                writer = self.data.get("writer")
+                if writer:
+                    if not self.session or (self.session["epoch"], self.session["grant_id"]) != (writer["epoch"], writer["grant_id"]):
+                        raise Recovery("NodeBindingUnconfirmed")
+                    if self.session["status"] != "Running" or self.session["phase"] != "agent":
+                        self.failed("LockConflict", recovery=False, known=True)
+                        return
+                    result = self.rpc("file_mutation", "node", "workspace.write", {
+                        "path": writer["path"], "content": self.data["content"],
+                        "expected_revision": self.data["expected_revision"]})
+                else:
+                    result = self.rpc("file_mutation", "storage", kind, self.data, retry=False)
                 if kind == "file.write" and not valid_revision(result.get("revision")):
                     raise Recovery()
                 self.done({"revision": result["revision"]} if kind == "file.write" else {})
