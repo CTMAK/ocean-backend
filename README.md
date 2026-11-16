@@ -82,6 +82,7 @@ ssh -N -L 18080:127.0.0.1:8080 "demian:ocean-backend@95.31.166.227" -p 2222
 - [Архитектура](docs/architecture.md) и [структура](docs/structure.md).
 - [Единый файловый API, изменения и снимки](docs/file-changes.md).
 - [Выкладка файлового журнала](docs/file-changes-rollout.md).
+- [Исправление удаления непустой папки и блокировки детей](docs/nonempty-remove-fix.md).
 - [Справочник API](docs/api-reference.md) и [OpenAPI](docs/openapi.json).
 - [Эксплуатация, Caddy и recovery](docs/operations.md).
 - [Чат, вход агентов и файлы](docs/chat.md).
