@@ -18,9 +18,9 @@ SAFE_REJECTIONS = {
     "NotDirectory", "NotFound", "NotFile", "OutcomeUnknown", "OperationConflict", "OperationFailed",
     "PreconditionRequired", "QuotaExceeded", "RevisionConflict", "SessionNotFound", "StaleGrant",
     "TooLarge", "WriterPhase", "EpochConflict", "ReconciliationRequired", "CapacityExceeded",
-    "WorkspaceWriteUnconfirmed", "FuseLost",
+    "WorkspaceWriteUnconfirmed", "FuseLost", "DirectoryNotEmpty",
 }
-KNOWN_FILE_FAILURES = {"AlreadyExists", "Forbidden", "InvalidPath", "LockConflict", "NotDirectory",
+KNOWN_FILE_FAILURES = {"AlreadyExists", "DirectoryNotEmpty", "Forbidden", "InvalidPath", "LockConflict", "NotDirectory",
                        "NotFound", "NotFile", "PreconditionRequired", "RevisionConflict", "TooLarge", "WriterPhase"}
 
 
